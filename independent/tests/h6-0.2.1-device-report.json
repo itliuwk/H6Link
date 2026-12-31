@@ -1,0 +1,24 @@
+{
+  "version": "0.2.1",
+  "source": "user-provided device diagnostic log",
+  "connections": 1,
+  "video_frames_written": 229,
+  "invalid_video_packets": 0,
+  "touch_bytes": 3616,
+  "touch_frames": 226,
+  "unhandled_touch_frames": 0,
+  "source_touch_events": 226,
+  "color_switch_count": 40,
+  "final_source_color": "blue",
+  "visual_color_changes_confirmed_by_user": false,
+  "touch_header_hex": "00 08 07 08 00 06 80 01",
+  "first_decoded_events": [
+    {"action": 0, "x": 664, "y": 256},
+    {"action": 1, "x": 664, "y": 256}
+  ],
+  "last_decoded_point": {"x": 736, "y": 377},
+  "raw_payload_capture_available": false,
+  "regression_payload_origin": "re-encoded protobuf from logged decoded fields",
+  "carplay_input_tested": false,
+  "audio_output_tested": false
+}

@@ -1,0 +1,14 @@
+/target/
+**/__pycache__/
+/independent/dist/
+/independent/.local/
+**/.build/
+**/Identity/
+
+# Local installation packages and signing/identity material
+*.ipa
+*.p12
+*.p7b
+*.cer
+*.x963
+*.mobileprovision

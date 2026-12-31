@@ -1,0 +1,3 @@
+[workspace]
+members = ["independent/carlife-core"]
+resolver = "2"

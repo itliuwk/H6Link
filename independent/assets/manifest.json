@@ -1,0 +1,12 @@
+{
+  "test-blue.h6v": {
+    "sha256": "8cc4e0b62f786a83e77efe30ee4f5cb8e67d3e9be81440e2684ad579fc24ca0d",
+    "frames": 10,
+    "bytes": 69758
+  },
+  "test-orange.h6v": {
+    "sha256": "74dd4a036386b2413c844445b495b0f0608a2ef22f3337b7c635168129444291",
+    "frames": 10,
+    "bytes": 69600
+  }
+}

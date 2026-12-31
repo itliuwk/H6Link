@@ -1,0 +1,150 @@
+{
+  "ipa_name": "CarMode-iOS-6.5优化Carlife和Carlink通道.ipa",
+  "ipa_sha256": "6e279c6e2e0e8b0918617fac64ec0d77d0fd97e43b57149626e3741b343787c8",
+  "bundle_id": "dev.carmode.ios",
+  "version": "6.5",
+  "build": "62",
+  "encrypted": false,
+  "encryption_commands": [
+    {
+      "offset": 16384,
+      "size": 4800512,
+      "cryptid": 0
+    }
+  ],
+  "symbol_inspection_skipped": false,
+  "modules": {
+    "DirectAccessoryTransport": {
+      "matching_string_count": 36,
+      "source_filename_present": true
+    },
+    "SameDeviceProbe": {
+      "matching_string_count": 120,
+      "source_filename_present": true
+    },
+    "NativeReceiver": {
+      "matching_string_count": 159,
+      "source_filename_present": true
+    },
+    "CarPlayMediaSession": {
+      "matching_string_count": 8,
+      "source_filename_present": true
+    },
+    "ScreenStream": {
+      "matching_string_count": 57,
+      "source_filename_present": true
+    },
+    "CarPlayAudio": {
+      "matching_string_count": 11,
+      "source_filename_present": true
+    },
+    "AudioStream": {
+      "matching_string_count": 98,
+      "source_filename_present": true
+    }
+  },
+  "frameworks": [],
+  "bundled_source_files": [],
+  "identity_filenames": [
+    "Identity/",
+    "Identity/certificate.p7b",
+    "Identity/leaf.cer",
+    "Identity/private.x963"
+  ],
+  "identity_contents_read": false,
+  "binaries_extracted": false,
+  "system_dependencies": [
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/usr/lib/libobjc.A.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/AVKit.framework/AVKit",
+    "/System/Library/Frameworks/Accelerate.framework/Accelerate",
+    "/System/Library/Frameworks/Combine.framework/Combine",
+    "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+    "/System/Library/Frameworks/CoreImage.framework/CoreImage",
+    "/System/Library/Frameworks/CoreMedia.framework/CoreMedia",
+    "/System/Library/Frameworks/CoreVideo.framework/CoreVideo",
+    "/System/Library/Frameworks/CryptoKit.framework/CryptoKit",
+    "/System/Library/Frameworks/ExternalAccessory.framework/ExternalAccessory",
+    "/System/Library/Frameworks/ImageIO.framework/ImageIO",
+    "/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension",
+    "/System/Library/Frameworks/Photos.framework/Photos",
+    "/System/Library/Frameworks/Security.framework/Security",
+    "/System/Library/Frameworks/SwiftUI.framework/SwiftUI",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox",
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/swift/libswiftAVFoundation.dylib",
+    "/usr/lib/swift/libswiftAccelerate.dylib",
+    "/usr/lib/swift/libswiftCore.dylib",
+    "/usr/lib/swift/libswiftCoreAudio.dylib",
+    "/usr/lib/swift/libswiftCoreFoundation.dylib",
+    "/usr/lib/swift/libswiftCoreImage.dylib",
+    "/usr/lib/swift/libswiftCoreLocation.dylib",
+    "/usr/lib/swift/libswiftCoreMIDI.dylib",
+    "/usr/lib/swift/libswiftDarwin.dylib",
+    "/usr/lib/swift/libswiftDispatch.dylib",
+    "/usr/lib/swift/libswiftMetal.dylib",
+    "/usr/lib/swift/libswiftOSLog.dylib",
+    "/usr/lib/swift/libswiftObjectiveC.dylib",
+    "/usr/lib/swift/libswiftQuartzCore.dylib",
+    "/usr/lib/swift/libswiftSpatial.dylib",
+    "/usr/lib/swift/libswiftUniformTypeIdentifiers.dylib",
+    "/usr/lib/swift/libswiftXPC.dylib",
+    "/usr/lib/swift/libswift_Concurrency.dylib",
+    "/usr/lib/swift/libswiftos.dylib",
+    "/usr/lib/swift/libswiftsimd.dylib",
+    "/usr/lib/swift/libswiftCoreMedia.dylib",
+    "/usr/lib/swift/libswiftNetwork.dylib",
+    "/usr/lib/swift/libswiftUIKit.dylib"
+  ],
+  "third_party_notices": {
+    "THIRD_PARTY_NOTICES.txt": {
+      "source_urls": [
+        "https://github.com/OpenXPlay/OpenXPlay-Stream",
+        "https://github.com/attaswift/BigInt",
+        "https://github.com/ccb6d/DashCast.Ford/tree/0638622",
+        "https://github.com/huaungwj/HondaCarlifeToCarplay/tree/667481a",
+        "https://github.com/samirkumardas/jmuxer",
+        "https://github.com/shihabal3amri/DiPlay",
+        "https://github.com/shilapi/xcertplay",
+        "https://github.com/xmz28/CarWithin/blob/v1.0.6/App/CarLifeOutput.swift",
+        "https://github.com/xmz28/CarWithin/blob/v1.2.2/Tools/carlink_app.rs",
+        "https://github.com/xmz28/CarWithin/blob/v1.2.2/Tools/patch_carlink_control.py",
+        "https://github.com/xmz28/CarWithin/tree/1569d2e2f80d884b978087639747cfea14de4200",
+        "https://github.com/xmz28/CarWithin/tree/v1.1.2",
+        "https://github.com/youcci/playport"
+      ],
+      "gpl_mentioned": true,
+      "agpl_mentioned": true,
+      "credential_redistribution_separate": false
+    },
+    "CarWithin-NOTICES.txt": {
+      "source_urls": [
+        "https://github.com/MapaX/KoveMirror.",
+        "https://github.com/Margele/NineCast-iOS",
+        "https://github.com/OpenXPlay/OpenXPlay-Stream",
+        "https://github.com/attaswift/BigInt",
+        "https://github.com/dusan2hajek-cze/TFTnavi",
+        "https://github.com/kmackay/micro-ecc",
+        "https://github.com/shihabal3amri/DiPlay",
+        "https://github.com/shilapi/xcertplay",
+        "https://github.com/vincenzobpt/MOTO-HUB",
+        "https://github.com/wx9614-cell/NinebotEnhance",
+        "https://github.com/xmz28/CarWithin/issues/67",
+        "https://github.com/youcci/playport",
+        "https://github.com/zanderp/open-cfmoto"
+      ],
+      "gpl_mentioned": true,
+      "agpl_mentioned": true,
+      "credential_redistribution_separate": true
+    }
+  },
+  "limitations": [
+    "String and symbol presence does not establish exact source correspondence or runtime success."
+  ]
+}

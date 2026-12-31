@@ -1,0 +1,12 @@
+[
+  {
+    "name": "ffmpeg",
+    "url": "https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz",
+    "archive_sha256": "f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe"
+  },
+  {
+    "name": "x264",
+    "url": "https://code.videolan.org/videolan/x264/-/archive/stable/x264-stable.tar.gz",
+    "archive_sha256": "1108b94cd4c6943bc569afff1f8ec8c6034594a80d2baebc2b043bb438847485"
+  }
+]
