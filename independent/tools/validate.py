@@ -49,6 +49,7 @@ def run(tools, ffmpeg=None):
                 subprocess.run([str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-xerror',
                                 '-f', 'h264', '-i', str(stream_file), '-f', 'null', '-'], check=True)
         return {'version': build.VERSION, 'c_core_tests': 'passed',
+                'media_keys_tcp_splits_mapping_and_hid_layout': 'passed',
                 'ios_input_stream_regression': 'passed', 'video_replay_access_units': unit_count,
                 'command_handshake_0708_all_splits': 'passed',
                 'opaque_metadata_combinations': 65536, 'version_field_validation': 'passed',

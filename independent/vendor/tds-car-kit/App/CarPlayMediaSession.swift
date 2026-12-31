@@ -116,6 +116,25 @@ final class CarPlayMediaSession {
         connection.onClose = { [weak self] in self?.event = nil; self?.eventCipher = nil; self?.onLog?("Event channel closed") }
         connection.start()
     }
+    var acceptsMediaKeys: Bool { event != nil && eventCipher != nil }
+    // A CarLife hard-key message is a complete click, without a separate release.
+    // Send both reports on the session queue, in order, to avoid a stuck/repeating key.
+    func mediaKey(report: UInt8) {
+        guard report == 1 || report == 2 else { return }
+        guard acceptsMediaKeys else { onLog?("Media key dropped: event channel is not ready"); return }
+        do {
+            try sendHID(uuid: CarPlayInfo.mediaKeysID, report: Data([report]))
+            try sendHID(uuid: CarPlayInfo.mediaKeysID, report: Data([0]))
+            onLog?("Media key sent: \(report == 1 ? "next" : "previous") press/release")
+        } catch { onLog?("Media key write failed: \(error)"); event?.stop() }
+    }
+    private func sendHID(uuid: String, report: Data) throws {
+        guard let event, let eventCipher else { throw ProtocolError.malformed("HID event channel unavailable") }
+        let body = try PropertyListSerialization.data(fromPropertyList: ["type": "hidSendReport", "uuid": uuid, "hidReport": report], format: .binary, options: 0)
+        cseq += 1
+        let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
+        try event.send(eventCipher.encrypt(Data(header.utf8) + body))
+    }
     func touch(x: UInt16, y: UInt16, down: Bool) {
         guard let event, let eventCipher else { return }
         do {

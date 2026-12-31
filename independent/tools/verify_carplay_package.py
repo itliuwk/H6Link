@@ -71,6 +71,10 @@ def verify():
         for marker in (b'H6Settings',b'H6Journal',b'UIActivityViewController',b'UIScrollView',b'UIStackView',b'H6PreviewView',b'h6SoftVideoCopyPreview',b'previewTouchAction:x:y:'):
             assert marker in executable,marker
         assert 'ios/BackgroundAudio.swift' in '\n'.join(report['source_sha256'])
+        assert 'independent/ios/MediaKeys.h' in report['source_sha256']
+        assert report['media_keys_device_tested'] is False
+        for marker in (b'H6Link Media Keys', b'Media key sent:', b'Media key dropped:', b'hardKey:'):
+            assert marker in executable, marker
         assert 'independent/ios/VideoRecovery.h' in report['source_sha256']
         credentials = [archive.read(prefix + 'Identity/' + name)
                        for name in ('certificate.p7b', 'leaf.cer', 'private.x963')]

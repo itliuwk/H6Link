@@ -58,3 +58,7 @@ HeadUnitInfo.h 为自行实现的有界 Protobuf 字段解析。字段编号参�
 ## 0.4.2 变更
 
 新增自有 WiFiCredentials，通过系统 Security.framework 的标准钥匙串 API 保存 Wi-Fi 名称与密码。新增自有 LaunchPolicy 与可执行测试，为冷启动连接提供进程内一次性控制。Main 增加自动保存、手动保存、保存结果提示和默认关闭的启动自动连接开关，Settings 保存该开关。不改变既有媒体、后台与触控实现，第三方接收库及编解码源码保持 0.4.1。未修改认证、配对或密码算法。
+
+## 0.4.5 方向盘媒体键
+
+修改 CarPlayInfo 为原触摸屏增加独立 Consumer HID 设备；NativeReceiver 与 CarPlayMediaSession 增加当前媒体上下曲事件发送及按下、释放配对，沿用现有事件通道。H6Link 自有 MediaKeys.h 定义 HID 布局及 CarLife SEEK_ADD/SEEK_SUB 映射。按键数值参考百度车载示例 CommonParams.java（https://github.com/674809/carlife/blob/master/CarLife-Android-Vehicle/src/com/baidu/carlifevehicle/CommonParams.java），仅参考协议常量，自行实现映射。

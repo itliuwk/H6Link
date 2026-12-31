@@ -20,6 +20,24 @@ MAIN = (ROOT / 'ios/Main.m').read_text(encoding='utf-8')
 
 
 class ReceiverWiringTests(unittest.TestCase):
+    def test_vehicle_media_keys_reach_separate_hid_with_press_and_release(self):
+        sink = (ROOT / 'ios/CarLifeSink.m').read_text(encoding='utf-8')
+        info = (ROOT / 'vendor/tds-car-kit/App/CarPlayInfo.swift').read_text(encoding='utf-8')
+        session = (ROOT / 'vendor/tds-car-kit/App/CarPlayMediaSession.swift').read_text(encoding='utf-8')
+        self.assertIn('[source hardKey:event.action]', sink)
+        self.assertIn('func hardKey(_ key: UInt32) -> Bool', ADAPTER)
+        self.assertIn('let report = h6MediaKeyReport(key)', ADAPTER)
+        self.assertIn('receiver.mediaKey(report: report)', ADAPTER)
+        self.assertIn('first(where: { $0.acceptsMediaKeys })', RECEIVER)
+        self.assertIn('media.mediaKey(report: report)', RECEIVER)
+        self.assertIn('hidDevices": [hid, mediaKeys]', info)
+        self.assertIn('h6MediaKeyDescriptor()', info)
+        method = session.split('    func mediaKey(report: UInt8)')[1].split('    private func sendHID')[0]
+        self.assertIn('guard acceptsMediaKeys', method)
+        self.assertLess(method.index('report: Data([report])'), method.index('report: Data([0])'))
+        self.assertEqual(method.count('try sendHID(uuid: CarPlayInfo.mediaKeysID'), 2)
+        self.assertIn('Media key write failed:', method)
+
     def test_runtime_video_uses_cpu_codec_and_preserves_codec_in_background(self):
         self.assertIn("ROOT / 'ios/SoftwareVideo.swift'", BUILD)
         self.assertNotIn("ROOT / 'ios/CarPlayVideo.swift'", BUILD)

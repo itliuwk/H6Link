@@ -18,6 +18,7 @@
 - (NSData * _Nullable)nextVideo;
 - (NSData * _Nullable)nextAudio;
 - (void)touchKind:(unsigned)kind action:(unsigned)action x:(unsigned)x y:(unsigned)y;
+- (BOOL)hardKey:(unsigned)key;
 @end
 
 @interface H6TestSource : NSObject <H6ProjectionSource>

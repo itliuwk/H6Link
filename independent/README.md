@@ -1,8 +1,16 @@
-# H6Link Independent 0.4.4
+# H6Link Independent 0.4.5
 
 独立 iOS CarPlay 接收与 USB CarLife 输出应用，Bundle ID 保持 org.h6link.independent，最低 iOS 16.4。安装包需要自行签名。
 
 ## 本版交付
+
+0.4.5 修复方向盘上下曲：原先 9340 HardKey 仅写日志后返回，现在将 CarLife SEEK_ADD（16）与 SEEK_SUB（15）交给独立的 CarPlay Consumer HID，分别发送下一曲、上一曲的按下和释放。适用于酷狗等当前媒体应用，实际响应由 iOS 与播放器决定。保留未知按键日志，不把选择器或音量键猜成切歌。
+
+诊断中的“9340 按键”表示收到车机指令，“已提交”表示交给接收器队列；“Media key sent: next/previous press/release”表示事件通道已接受发送，不等于播放器确认执行。通道未就绪记录 Media key dropped，写入失败记录 Media key write failed。不缓存断线期间的切歌。
+
+已加入可执行协议分片、按键映射、未知键拒绝与 HID 报告布局测试，并执行 ARM64 编译和接线检查；尚未连接 iPhone 与车机验证。验收见 DEVICE-TEST-0.4.5.md。
+
+## 0.4.4 交付
 
 0.4.4 只做降低发热与耗电的三处改动，画面协议、触控与连接流程与 0.4.3 一致。
 
@@ -114,7 +122,7 @@ python tools/verify_carplay_package.py
 
 可用 --sdk、--swift-frontend、--llvm-bin 指定工具链。也可用 --identity-dir 提供 certificate.p7b、leaf.cer、private.x963。身份材料仅进入请求构建的本地 IPA，源码归档排除这些文件。源码许可与身份材料的分发权利分别处理。工具链准备见 BUILD-CARPLAY.md。
 
-正式完整包输出 dist/H6Link-0.4.4-carplay-unsigned.ipa，匹配源码为 dist/H6Link-0.4.4-independent-source.zip。版本统一读取 ios/Version.h。源码保留第三方完整源码与许可。
+正式完整包输出 dist/H6Link-0.4.5-carplay-unsigned.ipa，匹配源码为 dist/H6Link-0.4.5-independent-source.zip。版本统一读取 ios/Version.h。源码保留第三方完整源码与许可。
 
 build.py 的无 SDK USB 测试版继续可构建，使用 LegacyMain.inc 与 LegacyCarLifeSink.inc 中保留的旧测试界面，不包含本版新界面或 CarPlay。正式版使用 build_carplay.py，应用内也可选择 USB 测试图。
 
@@ -131,4 +139,4 @@ python tools/test_launch_settings.py
 
 新增可执行预览像素、边界、坐标与生命周期接线检查。保留车机字段解析、隐私字段排除、长报文、TCP 分片、1 万组异常输入与四档音频预缓冲测试。软件视频测试覆盖 240 帧预测输入、尺寸、范围、色彩标记切换和缩放边界。设置测试执行 90 个视频参数组合、无效参数拒绝、独立 FFmpeg 解码及帧率元数据检查，并与已交付 0.3.9 源码编译结果逐字节对比默认编码输出。
 
-启动策略可执行 C 测试覆盖 8 种初始状态、8000 次重复激活、手动取消和新进程重置。钥匙串读写、界面、设置和导出接线使用源码检查，ARM64 编译检查 SDK API。Windows 测试不执行 UIKit、钥匙串读写、系统分享面板或真实 CarPlay 会话，不能替代 iPhone 与车机验收。本版验收范围见 DEVICE-TEST-0.4.4.md。
+启动策略可执行 C 测试覆盖 8 种初始状态、8000 次重复激活、手动取消和新进程重置。钥匙串读写、界面、设置和导出接线使用源码检查，ARM64 编译检查 SDK API。Windows 测试不执行 UIKit、钥匙串读写、系统分享面板或真实 CarPlay 会话，不能替代 iPhone 与车机验收。本版验收范围见 DEVICE-TEST-0.4.5.md。

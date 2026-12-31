@@ -144,6 +144,8 @@ def build(args):
               'ipa': destination.name, 'sha256': hashlib.sha256(destination.read_bytes()).hexdigest(),
               'runtime_dependencies': dependencies, 'device_tested': False,
               'carplay_input_implemented': True, 'audio_output_implemented': True,
+              'steering_media_keys': 'CarLife SEEK_ADD/SEEK_SUB to separate CarPlay Consumer HID next/previous press and release',
+              'media_keys_device_tested': False,
               'video_output': 'CPU FFmpeg H.264 decode and x264 Baseline 3.1 all-IDR encode, 1280x720, configurable 10/15/20 fps, CRF18-26, VBV6-14Mbps',
               'software_libraries_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in libraries},
               'software_build': json.loads((software.parent / 'build.json').read_text()),

@@ -236,11 +236,13 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
                 control.length <= sizeof(control.payload) ? hexBytes(control.payload, control.length) : @"超过解析上限，已跳过"]];
         return;
     }
-    touches++;
     if (control.kind == HardKey) {
-        [self log:[NSString stringWithFormat:@"9340 按键 %u", event.action]];
+        BOOL handled = [source hardKey:event.action];
+        [self log:[NSString stringWithFormat:@"9340 按键 %u · %@", event.action,
+            handled ? @"已提交 CarPlay 媒体按键" : @"未支持或会话未启动"]];
         return;
     }
+    touches++;
     lastPoint = event;
     if (event.x > 1279) event.x = 1279;
     if (event.y > 719) event.y = 719;

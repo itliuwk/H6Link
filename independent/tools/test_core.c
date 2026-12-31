@@ -20,6 +20,7 @@ static long send(int fd, const unsigned char *data, unsigned size, int flags) {
 #include "independent/ios/CarLifeInput.h"
 #include "independent/ios/VideoRecovery.h"
 #include "independent/ios/HeadUnitInfo.h"
+#include "independent/ios/MediaKeys.h"
 
 static void video_recovery(void) {
     int transient[] = {-12903, -12911, -12912, -12913, -12915, -17690, -17691};
@@ -512,7 +513,50 @@ static void audio_buffer_options(void) {
     }
     puts("PASS: 60/80/120/160 ms audio prebuffer deadlines and underrun resume");
 }
+static void media_keys(void) {
+    // Replay real CarLife key messages through the incremental frame parser.
+    unsigned char packet[] = {0,2,7,8,0,6,0x80,8,8,0x10};
+    for (unsigned key = 0; key < 256; key++) {
+        unsigned expected = key == 0x10 ? 1 : key == 0x0f ? 2 : 0;
+        assert(h6MediaKeyReport(key) == expected);
+    }
+    assert(!h6MediaKeyReport(0xffffffff));
+    for (unsigned key = 0x0f; key <= 0x10; key++) {
+        packet[9] = key;
+        for (unsigned split = 0; split <= sizeof(packet); split++) {
+            CommandFrame frame = {0}; ControlEvent event;
+            for (unsigned i = 0; i < split; i++)
+                assert(appendCommandByte(&frame, packet[i]) == (i == sizeof(packet)-1));
+            for (unsigned i = split; i < sizeof(packet); i++)
+                assert(appendCommandByte(&frame, packet[i]) == (i == sizeof(packet)-1));
+            assert(frame.kind == HardKey && parseControl(&frame, &event, (ControlEvent){0}));
+            assert(h6MediaKeyReport(event.action) == (key == 0x10 ? 1 : 2));
+        }
+    }
+    // Decode the short HID items: report length must be 8 bits, with the two
+    // track usages occupying the low bits and six constant padding bits.
+    const unsigned char *descriptor = h6MediaKeyDescriptor();
+    unsigned size=0, count=0, bits=0, page=0, usages[3]={0}, n=0, inputs=0;
+    for (unsigned i=0; i<H6MediaDescriptorLength;) {
+        unsigned tag=descriptor[i++], length=tag&3, value=0;
+        assert(length != 3 && i+length <= H6MediaDescriptorLength);
+        for (unsigned j=0; j<length; j++) value |= descriptor[i++] << (8*j);
+        if (tag==0x05) page=value;
+        if (tag==0x09) { assert(n<3); usages[n++]=value; }
+        if (tag==0x75) size=value;
+        if (tag==0x95) count=value;
+        if (tag==0x81) {
+            if (!inputs++) assert(bits==0 && size==1 && count==2 && value==2);
+            else assert(bits==2 && size==6 && count==1 && value==3);
+            bits += size*count;
+        }
+    }
+    assert(page==0x0c && bits==8 && inputs==2 && n==3);
+    assert(usages[0]==1 && usages[1]==0xb5 && usages[2]==0xb6);
+    puts("PASS: CarLife next/previous keys at every TCP split, unknown-key rejection, HID usages and report layout");
+}
 int main(int argc, char **argv) {
+    media_keys();
     head_unit_info(); audio_buffer_options();
     video_recovery();
     input_stream();

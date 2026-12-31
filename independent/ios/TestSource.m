@@ -46,6 +46,7 @@ static unsigned be32(const unsigned char *p) {
 - (unsigned)maxFPS { return 10; }
 - (void)start { [self reset]; }
 - (void)stop { }
+- (BOOL)hardKey:(unsigned)key { return NO; }
 - (NSData *)nextAudio { return 0; }
 - (NSString *)name { return @"独立测试画面"; }
 - (NSString *)detail {

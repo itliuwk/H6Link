@@ -324,6 +324,13 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         guard !audio.isEmpty else { return nil }
         let data = audio.removeFirst(); audioBytes -= data.count; return data
     }
+    func hardKey(_ key: UInt32) -> Bool {
+        guard active else { return false }
+        let report = h6MediaKeyReport(key)
+        guard report != 0 else { return false }
+        receiver.mediaKey(report: report)
+        return true
+    }
     func touchKind(_ kind: UInt32, action: UInt32, x: UInt32, y: UInt32) {
         guard active else { return }
         // Vehicle input takes ownership. A local drag cannot resume until a new finger-down.

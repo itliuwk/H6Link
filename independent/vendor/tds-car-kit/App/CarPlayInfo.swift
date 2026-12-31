@@ -4,6 +4,7 @@ import Foundation
 
 enum CarPlayInfo {
     static let displayID = "b7e6c5a0-1111-4000-8000-000000000001"
+    static let mediaKeysID = "b7e6c5a0-1111-4000-8000-000000000002"
     static func features(audio: Bool) -> UInt64 { audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00) }
     static func build(_ config: ReceiverConfiguration) -> [String: Any] {
         let area: [String: Any] = ["widthPixels": config.width, "heightPixels": config.height, "originXPixels": 0, "originYPixels": 0]
@@ -21,11 +22,14 @@ enum CarPlayInfo {
         let hid: [String: Any] = ["hidProductID": 1, "hidVendorID": 2, "hidCountryCode": 0,
             "uuid": "2a2a2a2a", "name": "TDS Car Kit Touchscreen", "displayUUID": displayID,
             "hidDescriptor": descriptor(width: config.width, height: config.height)]
+        let mediaKeys: [String: Any] = ["hidProductID": 2, "hidVendorID": 2, "hidCountryCode": 0,
+            "uuid": mediaKeysID, "name": "H6Link Media Keys",
+            "hidDescriptor": Data(bytes: h6MediaKeyDescriptor()!, count: Int(H6MediaDescriptorLength))]
         var info: [String: Any] = ["sourceVersion": "509.11", "features": NSNumber(value: features(audio: config.audioEnabled)), "statusFlags": 4,
             "model": "TDSCarKit1,1", "manufacturer": "TDS Car Kit", "deviceID": config.deviceID,
             "bluetoothIDs": [config.deviceID], "name": config.name, "rightHandDrive": config.rightHandDrive,
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
-            "displays": [display], "hidDevices": [hid]]
+            "displays": [display], "hidDevices": [hid, mediaKeys]]
         if config.audioEnabled {
             // Wireless CarPlay requires a compressed codec for every interactive
             // voice/alternate category, even when only music is currently playing.

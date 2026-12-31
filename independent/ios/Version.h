@@ -1,4 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#define H6_VERSION "0.4.4"
-#define H6_BUILD "17"
+#define H6_VERSION "0.4.5"
+#define H6_BUILD "18"

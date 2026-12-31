@@ -123,6 +123,15 @@ final class NativeReceiver {
     func touch(x: UInt16, y: UInt16, down: Bool) {
         queue.async { [weak self] in self?.sessions.values.first(where: { $0.media != nil })?.media?.touch(x: x, y: y, down: down) }
     }
+    func mediaKey(report: UInt8) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard let media = self.sessions.values.compactMap({ $0.media }).first(where: { $0.acceptsMediaKeys }) else {
+                self.log("Media key dropped: CarPlay event channel is not ready"); return
+            }
+            media.mediaKey(report: report)
+        }
+    }
     private func stopOnQueue() {
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
