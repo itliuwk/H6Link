@@ -115,6 +115,7 @@ def test(ffmpeg):
         report = {'version': base.VERSION, 'pictures': 240, 'input_profile': 'High with predictive frames, limited and full range',
                   'output_profile': 'Baseline level 3.1, all IDR, 1280x720',
                   'runtime_c_codec': 'passed', 'reset_and_resize': 'passed',
+                  'decode_only_preview_matches_preencode_canvas_240_frames': 'passed',
                   'malformed_input': 'passed', 'independent_ffmpeg_decode': 'passed',
                   'range_transitions_without_reset': 'passed',
                   'bilinear_scaler_edges_stride_range': 'passed',

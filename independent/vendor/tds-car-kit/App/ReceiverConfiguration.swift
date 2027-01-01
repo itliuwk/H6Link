@@ -12,6 +12,9 @@ struct ReceiverConfiguration {
     var height = 720
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
+    // Output policy only; never sent as a protocol or authentication field.
+    // Same-device retry only. Do not hand Wi-Fi credentials to iOS for loopback.
+    var loopbackSession = false
     var rightHandDrive = true
     let deviceID: String
 

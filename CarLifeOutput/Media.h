@@ -5,7 +5,7 @@ enum {
     MusicInit = 0x30001, MusicStop = 0x30002, MusicData = 0x30006,
     MaxVideo = 2 * 1024 * 1024, ParameterLimit = 4096,
     AudioRate = 48000, ChunkFrames = AudioRate / 50, AudioChunk = ChunkFrames * 4,
-    MaxPCMBytes = 4 * AudioRate / 5, MixFrames = AudioRate / 2, TrackCount = 4
+    MaxPCMBytes = 4 * AudioRate / 5, MixFrames = 2 * AudioRate, TrackCount = 4
 };
 static const unsigned char musicFormat[] = {8, 0x80, 0xf7, 2, 16, 2, 24, 16};
 
@@ -195,10 +195,34 @@ typedef struct {
 } AudioTrack;
 typedef struct {
     AudioTrack tracks[TrackCount];
-    FrameTime head, end, deadline;
+    FrameTime head, end, deadline, lastOutput, waitingSince;
     unsigned initialized, underruns, rebases, prebufferFrames;
+    // Opt-in USB playout policy. Zero preserves the legacy browser/test path.
+    unsigned steady, starving, silentFrames, concealedFrames, trimmedFrames;
+    unsigned fadeFrames;
+    // Native receivers may deliver a group of AAC packets at once. Learn the
+    // delivery gap without moving the media cursor or discarding that group.
+    unsigned adaptive, adaptiveFrames, maxArrivalGap, lastArrivalGap;
+    FrameTime lastArrival, inputFrames;
+    int lastSample[2];
     int mix[MixFrames][2];
 } AudioMixer;
+
+static unsigned audioTarget(const AudioMixer *mixer) {
+    unsigned base = mixer->prebufferFrames ? mixer->prebufferFrames : 4 * ChunkFrames;
+    return mixer->adaptive && mixer->adaptiveFrames > base ? mixer->adaptiveFrames : base;
+}
+
+static void trimPCM(AudioMixer *mixer, FrameTime keep) {
+    if (mixer->end <= mixer->head + keep) return;
+    FrameTime until = mixer->end - keep;
+    while (mixer->head < until) {
+        int *pair = mixer->mix[mixer->head++ % MixFrames];
+        pair[0] = pair[1] = 0;
+        mixer->trimmedFrames++;
+    }
+    mixer->fadeFrames = AudioRate / 200;
+}
 
 static int mixPCM(AudioMixer *mixer, const unsigned char *message, unsigned size,
                   FrameTime now, unsigned char scratch[MaxPCMBytes]) {
@@ -217,10 +241,29 @@ static int mixPCM(AudioMixer *mixer, const unsigned char *message, unsigned size
     PCMState pcm = track->pcm;
     unsigned count = convertAudio(&pcm, message, size, scratch) / 4;
     if (!count) return 0;
+    if (mixer->adaptive) {
+        if (mixer->lastArrival && now > mixer->lastArrival) {
+            FrameTime gap = now - mixer->lastArrival;
+            mixer->lastArrivalGap = gap > AudioRate * 10 ? AudioRate * 10 : (unsigned)gap;
+            if (mixer->lastArrivalGap > mixer->maxArrivalGap) mixer->maxArrivalGap = mixer->lastArrivalGap;
+            // Pauses longer than one second are not packet jitter. The delivery
+            // target grows during a session and resets on an explicit restart.
+            if (gap < AudioRate && gap > 2 * ChunkFrames) {
+                unsigned target = (unsigned)gap + 3 * ChunkFrames;
+                if (target > 3 * AudioRate / 4) target = 3 * AudioRate / 4;
+                if (target > mixer->adaptiveFrames) mixer->adaptiveFrames = target;
+            }
+        }
+        mixer->lastArrival = now;
+    }
     if (!mixer->initialized) {
         mixer->initialized = 1;
         mixer->head = mixer->end = now;
     }
+    // Leave room for the entire incoming packet before converting it into the ring.
+    // A delayed reader keeps recent audio instead of rejecting a whole batch.
+    if (mixer->steady && mixer->end + count > mixer->head + MixFrames)
+        trimPCM(mixer, MixFrames - count);
     FrameTime start = track->next;
     // Media positions remain contiguous despite packet arrival jitter.
     // A new overlapping stream starts at the current playback position.
@@ -233,13 +276,92 @@ static int mixPCM(AudioMixer *mixer, const unsigned char *message, unsigned size
     }
     track->pcm = pcm;
     track->next = start + count;
+    mixer->inputFrames += count;
     if (track->next > mixer->end) mixer->end = track->next;
-    if (!mixer->deadline) mixer->deadline = now + (mixer->prebufferFrames ? mixer->prebufferFrames : 4 * ChunkFrames);
+    if (mixer->steady) {
+        // Startup/restart waits for real buffered samples, not just elapsed time.
+        unsigned target = audioTarget(mixer);
+        unsigned margin = mixer->adaptive ? AudioRate / 2 : 5 * ChunkFrames;
+        if (mixer->end > mixer->head + target + margin)
+            trimPCM(mixer, target + (mixer->adaptive ? AudioRate / 4 : 2 * ChunkFrames));
+        if (!mixer->deadline) {
+            if (!mixer->waitingSince) mixer->waitingSince = now;
+            if (mixer->end - mixer->head >= target) {
+                // A whole group arriving at once is not elapsed prebuffer time.
+                // Keep a delivery cushion before starting the hardware clock.
+                FrameTime ready = mixer->waitingSince + target;
+                mixer->deadline = mixer->adaptive && ready > now ? ready : now;
+                mixer->waitingSince = 0;
+            }
+        }
+    } else if (!mixer->deadline) mixer->deadline = now + audioTarget(mixer);
     return 1;
 }
 
+// A nonblocking write can finish long after a chunk was taken. Pace the next
+// chunk from that completion too, so an unblocked socket cannot send a burst.
+static inline void pcmWritten(AudioMixer *mixer, FrameTime now) {
+    if (!mixer->steady || !mixer->deadline) return;
+    mixer->lastOutput = now;
+    if (mixer->deadline <= now) {
+        mixer->deadline = now + ChunkFrames;
+        mixer->rebases++;
+    }
+}
+
 static int takePCM(AudioMixer *mixer, FrameTime now, unsigned char out[AudioChunk]) {
+    // A short navigation cue may end before filling the target. Bound its initial
+    // wait so a sub-prebuffer prompt is still heard, and never leaks into the next cue.
+    if (mixer->steady && !mixer->deadline && mixer->end > mixer->head &&
+        mixer->waitingSince && now >= mixer->waitingSince + audioTarget(mixer)) {
+        mixer->deadline = now; mixer->waitingSince = 0;
+    }
     if (!mixer->deadline || now < mixer->deadline) return 0;
+    if (mixer->steady) {
+        if (mixer->lastOutput && now < mixer->lastOutput + 3 * ChunkFrames / 4) return 0;
+        // At most one chunk per call time, even after the worker was descheduled.
+        if (now >= mixer->deadline + ChunkFrames) {
+            mixer->deadline = now;
+            mixer->rebases++;
+        }
+        FrameTime available = mixer->end - mixer->head;
+        if (available < ChunkFrames) {
+            if (!mixer->starving) { mixer->underruns++; mixer->starving = 1; }
+            // Bridge short gaps with silence on the existing clock. A genuine pause
+            // stops after 200 ms and restarts only when the buffer is filled again.
+            if (mixer->silentFrames >= AudioRate / 5) {
+                mixer->deadline = 0; mixer->waitingSince = 0; return 0;
+            }
+            mixer->silentFrames += ChunkFrames - (unsigned)available;
+            mixer->concealedFrames += ChunkFrames - (unsigned)available;
+        } else {
+            if (mixer->starving) mixer->fadeFrames = AudioRate / 200;
+            mixer->starving = mixer->silentFrames = 0;
+        }
+        unsigned fade = mixer->fadeFrames;
+        for (unsigned i = 0; i < ChunkFrames; i++) {
+            int *pair = mixer->mix[mixer->head++ % MixFrames];
+            for (unsigned ch = 0; ch < 2; ch++) {
+                int value = i < available ? pair[ch] : 0;
+                if (value > 32767) value = 32767;
+                if (value < -32768) value = -32768;
+                if (i < fade) value = mixer->lastSample[ch] +
+                    (value - mixer->lastSample[ch]) * (int)(i + 1) / (int)fade;
+                // Fade to zero at a partial chunk boundary instead of clicking.
+                if (available < ChunkFrames && i < available && available - i <= AudioRate / 200)
+                    value = value * (int)(available - i - 1) / (AudioRate / 200);
+                *out++ = (unsigned char)value;
+                *out++ = (unsigned char)((unsigned)value >> 8);
+                if (i == ChunkFrames - 1) mixer->lastSample[ch] = value;
+                pair[ch] = 0;
+            }
+        }
+        mixer->fadeFrames = 0;
+        mixer->lastOutput = now;
+        if (mixer->end < mixer->head) mixer->end = mixer->head;
+        mixer->deadline += ChunkFrames;
+        return 1;
+    }
     if (mixer->head + ChunkFrames > mixer->end) {
         mixer->deadline = 0;
         mixer->underruns++;

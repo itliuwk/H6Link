@@ -28,7 +28,7 @@ def test():
     assert '!savedSSID.length' in launch
     assert main.count('[self startConnectionAutomatically:YES]')==1
     assert main.count('[self.controller attemptLaunchConnection]')==1
-    assert 'applicationDidBecomeActive:' in main
+    assert 'sceneDidBecomeActive:' in main
     for name in ('enterForeground','enterBackground','updatePreview','autoConnectChanged','startRefresh'):
         assert 'attemptLaunchConnection' not in method(name),name
         assert 'startConnectionAutomatically:YES' not in method(name),name
@@ -41,14 +41,14 @@ def test():
     assert 'password' not in settings
     for marker in ('SecItemCopyMatching','SecItemUpdate','SecItemAdd',
                    'kSecAttrAccessibleWhenUnlockedThisDeviceOnly','kSecAttrSynchronizable:@NO',
-                   'NSPropertyListBinaryFormat_v1_0','data.length>8192'):
+                   'NSPropertyListBinaryFormat_v1_0','data.length>H6WiFiStoreByteLimit'):
         assert marker in credentials,marker
     assert 'SecItemDelete' not in credentials
     assert 'setObject:password' not in credentials and 'setObject:secret' not in credentials
-    assert credentials.count('NSUserDefaults')==1
-    assert credentials.index('if(status!=errSecSuccess) { [self report:status error:error]; return NO; }')<credentials.index('NSUserDefaults')
-    persist=main.split('- (BOOL)persistWiFi {',1)[1].split('\n- (',1)[0]
-    assert persist.index('if(!wifiDirty) return credentialsReadable')<persist.index('saveSSID:')
+    write=credentials.split('+ (BOOL)writeStore:',1)[1].split('\n+ (',1)[0]
+    assert write.index('if(status!=errSecSuccess) { [self report:status error:error]; return NO; }')<write.index('NSUserDefaults')
+    persist=main.split('- (BOOL)persistWiFiAddingToList:(BOOL)addToList {',1)[1].split('\n- (',1)[0]
+    assert persist.index('if(!wifiDirty && !addToList) return credentialsReadable')<persist.index('saveSSID:')
     assert persist.index('saveSSID:')<persist.index('credentialsReadable=YES')
     for name in ('wifiEditingEnded','saveWiFi','autoConnectChanged','enterBackground','stop'):
         assert 'persistWiFi' in method(name),name

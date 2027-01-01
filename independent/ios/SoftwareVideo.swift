@@ -53,6 +53,8 @@ final class H6VideoTranscoder {
     private let fps = Int32(H6Settings.integer("H6FPS"))
     private let crf = Int32(H6Settings.integer("H6CRF"))
     private let mbps = Int32(H6Settings.integer("H6Mbps"))
+    private let localDisplay: Bool
+    init(localDisplay: Bool = false) { self.localDisplay = localDisplay }
     deinit { if let codec { h6SoftVideoDestroy(codec) } }
 
     func append(_ unit: Data) {
@@ -82,6 +84,7 @@ final class H6VideoTranscoder {
     func setPreviewEnabled(_ value: Bool) {
         queue.async {
             self.previewEnabled = value
+            if value, self.localDisplay { self.imagePending = true; self.scheduleEncode() }
             if value { self.publishPreview(force: true) }
         }
     }
@@ -107,18 +110,18 @@ final class H6VideoTranscoder {
     private func publishPreview(force: Bool = false) {
         guard active, previewEnabled, !background, let codec else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard force || now - lastPreview >= 0.1 else { return }
+        guard force || now - lastPreview >= (localDisplay ? 1.0 / Double(encodeRate) : 0.1) else { return }
         guard previewSlots.wait(timeout: .now()) == .success else { return }
         let slots = previewSlots
-        var rgba = Data(count: 640 * 360 * 4)
+        var rgba = Data(count: 1280 * 720 * 4)
         let capacity = rgba.count
         let copied = rgba.withUnsafeMutableBytes {
             h6SoftVideoCopyPreview(codec, $0.bindMemory(to: UInt8.self).baseAddress, capacity)
         }
         guard copied == 1,
               let provider = CGDataProvider(data: rgba as CFData),
-              let image = CGImage(width: 640, height: 360, bitsPerComponent: 8, bitsPerPixel: 32,
-                                  bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+              let image = CGImage(width: 1280, height: 720, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: 1280 * 4, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { slots.signal(); return }
@@ -132,6 +135,7 @@ final class H6VideoTranscoder {
             let changed = self.background != value; self.background = value
             guard changed else { return }
             self.log(value ? "进入后台，继续使用纯软件视频转换" : "返回前台，保留纯软件视频会话")
+            if !value, self.localDisplay { self.imagePending = true; self.scheduleEncode() }
             if !value { self.publishPreview(force: true) }
             if !value, self.waitingForIDR, self.frames > 0 { self.waitForKeyframe() }
         }
@@ -190,7 +194,7 @@ final class H6VideoTranscoder {
             codec = h6SoftVideoCreate()
             guard codec != nil else { throw ConfigurationError("纯软件 H.264 解码器初始化失败") }
             guard h6SoftVideoConfigure(codec, fps, crf, mbps) == 1 else { throw ConfigurationError("视频参数无效") }
-            log("纯软件视频转换已启用，FFmpeg H.264 解码与 x264 Baseline 3.1 全关键帧编码，最高 \(fps) fps，CRF\(crf)，VBV \(mbps) Mbps")
+            log(localDisplay ? "本机显示已启用，只解码与缩放，最高 \(fps) fps" : "纯软件视频转换已启用，FFmpeg H.264 解码与 x264 Baseline 3.1 全关键帧编码，最高 \(fps) fps，CRF\(crf)，VBV \(mbps) Mbps")
         }
         guard let codec else { return }
         var bytes = Data()
@@ -207,7 +211,7 @@ final class H6VideoTranscoder {
             let detail = String(cString: pointer)
             if detail != inputDescription {
                 inputDescription = detail
-                log("软件视频输入 \(detail)，输出 limited-range Baseline 3.1")
+                log("软件视频输入 \(detail)，\(localDisplay ? "本机显示" : "输出 limited-range Baseline 3.1")")
             }
         }
         if waitingForIDR {
@@ -222,13 +226,29 @@ final class H6VideoTranscoder {
     // One encode at a time, paced to the negotiated output rate.
     private func scheduleEncode() {
         guard !encodingScheduled else { return }
+        if localDisplay && (!previewEnabled || background) { return }
         encodingScheduled = true
         let delay = max(0, lastEncoded + 1.0 / Double(encodeRate) - ProcessInfo.processInfo.systemUptime)
         queue.asyncAfter(deadline: .now() + delay) {
             self.encodingScheduled = false
             guard self.active, self.imagePending, !self.mediaPaused, let codec = self.codec else { return }
+            if self.localDisplay && (!self.previewEnabled || self.background) { return }
             self.imagePending = false
             autoreleasepool {
+                if self.localDisplay {
+                    let result = h6SoftVideoPrepareDisplay(codec)
+                    guard result >= 0 else { self.fail("本机画面准备失败，错误 \(result)"); return }
+                    guard result == 1 else { return }
+                    let format = "视频输入 \(self.inputDescription)\n本机显示 1280×720 HD · 最高 \(self.encodeRate) fps"
+                    if format != self.reportedFormat {
+                        self.reportedFormat = format
+                        let callback = self.onFormat
+                        DispatchQueue.main.async { callback?(format) }
+                    }
+                    self.lastEncoded = ProcessInfo.processInfo.systemUptime; self.frames += 1
+                    self.publishPreview(force: true)
+                    return
+                }
                 var pointer: UnsafePointer<UInt8>?, count = 0
                 let result = h6SoftVideoEncode(codec, &pointer, &count)
                 guard result >= 0 else {

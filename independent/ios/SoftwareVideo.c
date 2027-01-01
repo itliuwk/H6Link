@@ -142,7 +142,7 @@ static int prepareEncoder(H6SoftwareVideo *video) {
     if (x264_param_apply_profile(&params, "baseline") < 0) return -1;
     video->encoder = x264_encoder_open(&params);
     if (!video->encoder) return -1;
-    if (x264_picture_alloc(&video->picture, X264_CSP_I420, 1280, 720) < 0) {
+    if (!video->pictureAllocated && x264_picture_alloc(&video->picture, X264_CSP_I420, 1280, 720) < 0) {
         x264_encoder_close(video->encoder); video->encoder = NULL; return -1;
     }
     video->pictureAllocated = 1;
@@ -201,6 +201,25 @@ int h6SoftVideoEncode(H6SoftwareVideo *video, const uint8_t **bytes, size_t *cou
     video->colorMatrix = matrix; video->colorPrimaries = primaries; video->colorTransfer = transfer;
     video->stage = "x264 initialization";
     if (!video->encoder && prepareEncoder(video) < 0) return AVERROR(ENOMEM);
+    if (h6SoftVideoPrepareDisplay(video) != 1) return AVERROR(EINVAL);
+    video->picture.i_pts = video->frame++; video->picture.i_type = X264_TYPE_IDR;
+    x264_nal_t *nals = NULL; int nalCount = 0; x264_picture_t output;
+    video->stage = "x264 picture encode";
+    int size = x264_encoder_encode(video->encoder, &nals, &nalCount, &video->picture, &output);
+    video->fresh = 0;
+    if (size <= 0 || size > 2 * 1024 * 1024 || !nalCount) return AVERROR_INVALIDDATA;
+    video->previewReady = 1;
+    *bytes = nals[0].p_payload; *count = (size_t)size;
+    return 1;
+}
+int h6SoftVideoPrepareDisplay(H6SoftwareVideo *video) {
+    if (!video || !video->latest || !video->latest->data[0]) return 0;
+    video->stage = "display canvas";
+    if (!video->pictureAllocated) {
+        if (x264_picture_alloc(&video->picture, X264_CSP_I420, 1280, 720) < 0) return AVERROR(ENOMEM);
+        video->pictureAllocated = 1;
+    }
+    video->colorMatrix = colorTag(video->latest->colorspace, x264_colmatrix_names, 15);
     // Preserve the source aspect ratio on a black 720p output canvas.
     int w = 1280, h = (int)((int64_t)video->latest->height * w / video->latest->width) & ~1;
     if (h > 720) { h = 720; w = (int)((int64_t)video->latest->width * h / video->latest->height) & ~1; }
@@ -216,14 +235,7 @@ int h6SoftVideoEncode(H6SoftwareVideo *video, const uint8_t **bytes, size_t *cou
                    video->latest->linesize[plane], (video->latest->width + shift) >> shift,
                    (video->latest->height + shift) >> shift, fullRange ? video->rangeMap[shift] : NULL);
     }
-    video->picture.i_pts = video->frame++; video->picture.i_type = X264_TYPE_IDR;
-    x264_nal_t *nals = NULL; int nalCount = 0; x264_picture_t output;
-    video->stage = "x264 picture encode";
-    int size = x264_encoder_encode(video->encoder, &nals, &nalCount, &video->picture, &output);
-    video->fresh = 0;
-    if (size <= 0 || size > 2 * 1024 * 1024 || !nalCount) return AVERROR_INVALIDDATA;
     video->previewReady = 1;
-    *bytes = nals[0].p_payload; *count = (size_t)size;
     return 1;
 }
 int h6SoftVideoWidth(const H6SoftwareVideo *video) { return video && video->latest ? video->latest->width : 0; }

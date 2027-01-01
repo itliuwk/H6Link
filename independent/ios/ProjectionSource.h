@@ -17,6 +17,8 @@
 - (void)discardMedia;
 - (NSData * _Nullable)nextVideo;
 - (NSData * _Nullable)nextAudio;
+// Set once on main before starting. Delivery runs on the audio decoder queue.
+- (void)setAudioConsumer:(void (^ _Nonnull)(NSData * _Nonnull))consumer;
 - (void)touchKind:(unsigned)kind action:(unsigned)action x:(unsigned)x y:(unsigned)y;
 - (BOOL)hardKey:(unsigned)key;
 @end

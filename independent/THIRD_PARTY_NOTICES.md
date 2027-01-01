@@ -9,6 +9,9 @@ H6Link 独立版使用 GPL-3.0-or-later。共享 CarLife 输出代码来自本�
 - 源码保存在 vendor/tds-car-kit，原始 LICENSE 和 THIRD_PARTY_NOTICES.txt 随包保留。
 - 接入文件列表由 build_carplay.py 的 APP_FILES 与 sources() 定义。未编译上游应用入口、浏览器显示和接收页面。
 - 修改 NativeReceiver 与 CarPlayMediaSession 的 PCM 回调，保留流类别供 H6 混音。
+- 0.4.10 本机模式恢复固定上游的 AirPlay/TDS Bonjour 公布及 CarPlayControlBrowser 浏览，并在 Info.plist 声明控制服务类型。CarPlayControlBrowser 增加浏览器实例隔离、状态回报与停止清理，诊断只记录服务数量，不枚举附近端点。SameDeviceProbe 增加会话请求序号与链路累计 ACK 的只读诊断，ACK 不作为认证或会话成功依据；NativeReceiver 记录普通网络等待与失败。现有认证、配对、加密及会话消息字段未修改。该版本用于连接验证，尚未确认解决实机无回连。
+- 0.4.9 修改 SameDeviceProbe 的控制连接超时，从首次会话请求开始计时，提供独立超时回调；ReceiverConfiguration 增加本地回环请求策略，回环只允许 127.0.0.1 且省略 Wi-Fi 配置。H6Link 适配器仅在本机模式无 TCP 回连时清理旧会话并回退一次。NativeReceiver 绑定排队回调至原接收代次，旧连接状态回调先检查所属代次。新增真实连接阶段与路径诊断；回退兼容性仍待实机确认。
+- 0.4.8 为 ReceiverConfiguration 增加仅本机生效的后台音频渲染选择，NativeReceiver 传给 CarPlayMediaSession；本机显示模式关闭原静音渲染，使用 H6AudioOutput 单引擎混音。NativeReceiver 停止可回调完成，供模式切换等待旧音频清理。H6Link 的 SoftwareVideo 增加不创建编码器的画布路径，复用原 FFmpeg 解码和缩放。后台音频操作共用串行队列，以保证两模式的停止与启动顺序。
 - NativeReceiver 保留原有主线程视频回调的溢出保护。0.3.4 增加直接送入线程安全压缩输入队列的回调，H6Link 使用此路径，积压时等待关键帧并有限重建会话。
 - 0.3.1 将 NativeReceiver 的配对身份初始化与 Bonjour 广播开关分离，直连 iAP2 也执行原有配对流程。控制协商失败向应用回调。配对算法和认证校验保持原样。
 - CarPlayAudio 增加外部 PCM 输出模式，关闭手机本机播放。
@@ -62,3 +65,7 @@ HeadUnitInfo.h 为自行实现的有界 Protobuf 字段解析。字段编号参�
 ## 0.4.5 方向盘媒体键
 
 修改 CarPlayInfo 为原触摸屏增加独立 Consumer HID 设备；NativeReceiver 与 CarPlayMediaSession 增加当前媒体上下曲事件发送及按下、释放配对，沿用现有事件通道。H6Link 自有 MediaKeys.h 定义 HID 布局及 CarLife SEEK_ADD/SEEK_SUB 映射。按键数值参考百度车载示例 CommonParams.java（https://github.com/674809/carlife/blob/master/CarLife-Android-Vehicle/src/com/baidu/carlifevehicle/CommonParams.java），仅参考协议常量，自行实现映射。
+
+## 0.4.7 音频输出
+
+新增自有 AudioOutput 独立串行输出队列。CarPlaySource 通过按接收器代际隔离的 PCM relay 直接交接数据，CarLifeSink 交由新队列混音与写入。共享 CarLifeOutput/Media.h 增加可选的实际样本预缓冲、短缺粮静音、积压裁旧、接缝过渡和有界输出节奏，未启用该模式的旧路径保持原策略。上游 CarPlayAudio.swift 仅在外部 PCM 输出分支增加每 5 秒接收健康日志。新增生产混音器的可执行模拟回归；第三方编解码源码保持此前版本，认证、配对和密码实现未修改。

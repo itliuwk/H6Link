@@ -64,7 +64,10 @@ final class CarPlayAudio {
     private var lastTimestamp: UInt32?
     private var buffering = true
     private let localPlayback: Bool
-    private let backgroundAudio: H6BackgroundAudio?
+    private var signal = H6AudioSignal()
+    private var decodedFrames: UInt64 = 0
+    private var lastPCM = ProcessInfo.processInfo.systemUptime
+    private var monitor: DispatchSourceTimer?
     private var packets = 0
     private var latePackets = 0
     private var overflowPackets = 0
@@ -80,9 +83,8 @@ final class CarPlayAudio {
     private static var playingStreams = 0
     var onLog: ((String) -> Void)?
     var onPCM: ((AVAudioPCMBuffer) -> Void)?
-    init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, connectionID: UInt64, format: ReceiverAudioFormat, microphonePort: UInt16? = nil, localPlayback: Bool = true, backgroundRendering: Bool = false) throws {
+    init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, connectionID: UInt64, format: ReceiverAudioFormat, microphonePort: UInt16? = nil, localPlayback: Bool = true) throws {
         self.localPlayback = localPlayback
-        self.backgroundAudio = !localPlayback && backgroundRendering ? H6BackgroundAudio() : nil
         self.queue = Self.renderQueue; self.connectionID = connectionID; self.format = format
         decoder = try NativeAudioDecoder(format: format)
         output = decoder.output
@@ -97,6 +99,16 @@ final class CarPlayAudio {
             microphone = NativeMicrophone(secret: secret, connectionID: connectionID, address: peerAddress, port: microphonePort, format: format)
         }
         data.onPacket = { [weak self] in self?.receive($0) }
+        let timer = DispatchSource.makeTimerSource(queue: Self.renderQueue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.active else { return }
+            let idle = ProcessInfo.processInfo.systemUptime - self.lastPCM
+            if idle >= 5 {
+                self.onLog?(String(format: "Audio input idle: %.1fs; packets=%d, decodedFrames=%llu, nonzeroSamples=%llu", idle, self.packets, self.decodedFrames, self.signal.nonzero))
+            }
+        }
+        monitor = timer; timer.resume()
     }
     private func receive(_ wire: Data) {
         guard active else { return }
@@ -108,11 +120,20 @@ final class CarPlayAudio {
             lastTimestamp = packet.timestamp
             guard let buffer = try decoder.decode(packet.samples) else { return }
             let frames = Int(buffer.frameLength)
+            decodedFrames += UInt64(frames); lastPCM = ProcessInfo.processInfo.systemUptime
+            if let planes = buffer.floatChannelData {
+                for channel in 0..<Int(buffer.format.channelCount) {
+                    h6SignalFloat(&signal, planes[channel], buffer.frameLength, UInt32(buffer.stride))
+                }
+            }
             onPCM?(buffer)
             if !localPlayback {
-                if firstTimestamp == nil { firstTimestamp = packet.timestamp; onLog?("Decoded PCM is routed to H6 USB output") }
-                backgroundAudio?.onLog = onLog
-                backgroundAudio?.append(buffer)
+                if firstTimestamp == nil { firstTimestamp = packet.timestamp; onLog?("Decoded PCM is routed to H6 audio output") }
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= nextStatistics {
+                    nextStatistics = now + 5
+                    onLog?(String(format: "Audio decoded health: packets=%d, late=%d, rejected=%d, rate=%d, frames=%llu, nonzeroSamples=%llu, peak=%.5f, invalid=%llu", packets, latePackets, rejected, format.sampleRate, decodedFrames, signal.nonzero, signal.peak, signal.invalid))
+                }
                 return
             }
             guard queuedFrames + frames <= format.sampleRate / 2 else { overflowPackets += 1; return }
@@ -189,7 +210,8 @@ final class CarPlayAudio {
         guard active else { return }; active = false
         if let microphone { DispatchQueue.main.async { microphone.stop() } }; microphone = nil
         data.stop(); control.stop()
-        backgroundAudio?.stop()
+        monitor?.cancel(); monitor = nil
+        onLog?(String(format: "Audio stream stopped: packets=%d, decodedFrames=%llu, nonzeroSamples=%llu, peak=%.5f, rejected=%d", packets, decodedFrames, signal.nonzero, signal.peak, rejected))
         if localPlayback { player.stop(); engine.stop() }
         queuedFrames = 0
         if playing {

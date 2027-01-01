@@ -9,14 +9,10 @@
 #import "Settings.h"
 #import "HeadUnitInfo.h"
 #import "CarLifeOutput/Media.h"
+#import "AudioOutput.h"
 
 static double uptime(void) { return [NSProcessInfo processInfo].systemUptime; }
 
-// Packets queued ahead of the car's 9240 writer. Twelve 20 ms chunks keep the
-// pressure on the socket without letting the queue grow without bound.
-static const unsigned AudioQueueLimit = 12;
-// Consecutive dropped packets after which the mixer is rebuilt from scratch.
-static const unsigned AudioStreakLimit = 24;
 
 @interface H6CarLifeSink () {
     id<H6ProjectionSource> source;
@@ -39,13 +35,8 @@ static const unsigned AudioStreakLimit = 24;
     NSMutableData *videoBuffer;
     unsigned pendingLength;
     unsigned offset, frames, beats, touches, sessions, skipped;
-    NSMutableArray *audioPackets;
-    NSMutableData *mixerStorage;
-    unsigned audioOffset, audioBytes, audioDrops, audioUnderruns, audioRebases, audioStreak;
+    H6AudioOutput *audioOutput;
     unsigned prebufferFrames;
-    unsigned char pcmScratch[MaxPCMBytes];
-    BOOL music;
-    double audioProgress, lastMusic;
     unsigned controlBytes, controlFrames, rejectedControls, headerLogs[ChannelCount];
 }
 - (void)registration:(DNSServiceRef)ref error:(int)error;
@@ -82,7 +73,9 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
     if (self) {
         source = input;
         lines = [NSMutableArray new];
-        audioPackets = [NSMutableArray new];
+        audioOutput = [H6AudioOutput new];
+        __weak H6CarLifeSink *weakSelf = self;
+        audioOutput.onLog = ^(NSString *message) { [weakSelf log:message]; };
         status = @"尚未连接";
         for (int i = 0; i < ChannelCount; i++) channels[i] = (TCPChannel){.listener=-1, .client=-1};
     }
@@ -91,7 +84,8 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
 - (BOOL)running { return enabled; }
 - (NSDictionary *)headUnit { return headUnit ?: [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"H6LastHeadUnit"] ?: @{}; }
 - (NSDictionary *)dashboard {
-    return @{@"status":status ?: @"", @"sourceStatus":[source.detail componentsSeparatedByString:@"\n"].firstObject ?: @"", @"usb":@([self connected]), @"frames":@(frames), @"audioBytes":@(audioBytes),
+    H6AudioStatistics audio = [audioOutput snapshot];
+    return @{@"status":status ?: @"", @"sourceStatus":[source.detail componentsSeparatedByString:@"\n"].firstObject ?: @"", @"usb":@([self connected]), @"frames":@(frames), @"audioBytes":@(audio.bytes),
              @"touches":@(touches), @"currentDevice":@(headUnitCurrent), @"protocolReady":@(command.versionAccepted),
              @"resolution":command.format.width ? [NSString stringWithFormat:@"%u × %u · %u fps", command.format.width, command.format.height, command.fps] : @"等待车机协商"};
 }
@@ -123,15 +117,19 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
     return count;
 }
 - (NSString *)summary {
-    return [NSString stringWithFormat:@"%@\nUSB %d/6 · 会话 %u 次\n视频写入 %u 帧 · 心跳 %u 次\n触控 %u 条 · 无效视频 %u 包\n音频写入 %u 字节 · 丢弃 %u 包\n音频缓冲耗尽 %u 次 · 时钟调整 %u 次\n9340 接收 %u 字节 · %u 帧 · 未处理 %u 帧\n%@",
-            status, [self connected], sessions, frames, beats, touches, skipped, audioBytes, audioDrops,
-            audioUnderruns, audioRebases, controlBytes, controlFrames, rejectedControls, source.detail];
+    H6AudioStatistics audio = [audioOutput snapshot];
+    return [NSString stringWithFormat:@"%@\nUSB %d/6 · 会话 %u 次\n视频写入 %u 帧 · 心跳 %u 次\n触控 %u 条 · 无效视频 %u 包\n音频写入 %llu 字节 · 丢弃 %u 包\n音频缓冲耗尽 %u 次 · 时钟调整 %u 次\n音频缓冲 %u ms · 补静音 %u ms · 裁旧 %u ms\n交接丢弃 %u 包 · 混音拒绝 %u 包 · 写阻塞 %u 次 · 最迟 %u ms\n9340 接收 %u 字节 · %u 帧 · 未处理 %u 帧\n%@",
+            status, [self connected], sessions, frames, beats, touches, skipped, audio.bytes, audio.ingressDrops + audio.mixDrops,
+            audio.underruns, audio.rebases, audio.bufferedMS, audio.concealedMS, audio.trimmedMS,
+            audio.ingressDrops, audio.mixDrops, audio.blocked, audio.maxLateMS,
+            controlBytes, controlFrames, rejectedControls, source.detail];
 }
 - (NSString *)diagnostics {
     return [NSString stringWithFormat:@"H6Link Independent " H6_VERSION @"\n输入 %@\n%@\n%@",
             source.name, [self.summary stringByAppendingFormat:@"\n车机信息 %@", self.headUnit], [lines componentsJoinedByString:@"\n"]];
 }
 - (void)resetVideoKeepingPartial:(BOOL)keep {
+    [audioOutput setSocket:channels[2].client playing:NO];
     // Finish partially transmitted packets before writing a new packet header.
     if (!keep || !offset) { pendingLength = 0; offset = 0; }
     decoder = (DecoderState){0};
@@ -142,6 +140,7 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
     nextVideo = 0;
 }
 - (void)closeChannel:(int)index {
+    if (index == 0 || index == 1 || index == 2) [audioOutput setSocket:-1 playing:NO];
     if (channels[index].client >= 0) close(channels[index].client);
     channels[index].client = -1;
     if (index == 0) {
@@ -161,7 +160,6 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
         [self resetVideoKeepingPartial:0];
     }
     else if (index == 2) {
-        [audioPackets removeAllObjects]; audioOffset = 0; music = 0; mixerStorage = 0;
     }
     else if (index == 5) control = (CommandFrame){0};
 }
@@ -356,84 +354,11 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
         [self flushVideo];
     }
 }
-- (void)dropOldestAudio {
-    if (audioPackets.count < AudioQueueLimit) return;
-    // Never drop the packet that opens the stream, and never splice a half written one.
-    NSData *head = [audioPackets objectAtIndex:0];
-    NSUInteger victim = audioOffset || read32((const unsigned char *)head.bytes + 8) != MusicData ? 1 : 0;
-    if (audioPackets.count <= victim) { audioDrops++; return; }
-    [audioPackets removeObjectAtIndex:victim];
-    audioDrops++;
-}
-- (void)queueMusic:(unsigned)kind bytes:(const unsigned char *)bytes size:(unsigned)size {
-    if (kind == MusicData) [self dropOldestAudio];
-    NSMutableData *packet = [NSMutableData dataWithLength:12 + size];
-    mediaHeader(packet.mutableBytes, size, 0, kind);
-    if (size) memcpy((unsigned char *)packet.mutableBytes + 12, bytes, size);
-    if (!audioPackets.count) audioProgress = uptime();
-    [audioPackets addObject:packet];
-}
 - (void)finishMusic {
-    if (music && channels[2].client >= 0) [self queueMusic:MusicStop bytes:0 size:0];
-    music = 0; mixerStorage = 0;
-}
-- (void)flushAudio {
-    while (audioPackets.count && channels[2].client >= 0) {
-        NSData *packet = [audioPackets objectAtIndex:0];
-        unsigned before = audioOffset;
-        int error = sendPart(channels[2].client, packet.bytes, (unsigned)packet.length, &audioOffset);
-        if (audioOffset != before) audioProgress = uptime();
-        if (error || uptime() - audioProgress > 3) {
-            [self log:[NSString stringWithFormat:@"9240 写入失败或阻塞 %d", error]];
-            [self closeChannel:2]; return;
-        }
-        if (audioOffset < packet.length) return;
-        if (read32((const unsigned char *)packet.bytes + 8) == MusicData) {
-            if (!audioBytes) [self log:@"9240 首包 PCM 已写入，声音以车机为准"];
-            audioBytes += (unsigned)packet.length - 12;
-        }
-        audioOffset = 0; [audioPackets removeObjectAtIndex:0];
-        audioProgress = uptime();
-    }
+    [audioOutput setSocket:channels[2].client playing:NO];
 }
 - (void)audioAt:(double)now {
-    [self flushAudio];
-    // Drain stale source PCM even when the car has not opened its music port.
-    for (unsigned i = 0; i < 32; i++) {
-        NSData *packet = [source nextAudio];
-        if (!packet) break;
-        if (channels[2].client < 0 || !command.initialized || !command.playing) continue;
-        if (!mixerStorage) {
-            mixerStorage = [NSMutableData dataWithLength:sizeof(AudioMixer)];
-            ((AudioMixer *)mixerStorage.mutableBytes)->prebufferFrames = prebufferFrames;
-        }
-        if (!mixPCM(mixerStorage.mutableBytes, packet.bytes, (unsigned)packet.length,
-                    (FrameTime)(now * AudioRate), pcmScratch)) {
-            // Overflow or a stream the mixer cannot place: keep the existing timeline and
-            // only rebuild after a long run of failures. Restarting the prebuffer on every
-            // dropped packet used to cut the sound instead of skipping one chunk.
-            audioDrops++;
-            if (++audioStreak >= AudioStreakLimit) { mixerStorage = 0; audioStreak = 0; }
-            continue;
-        }
-        audioStreak = 0;
-        if (!music) {
-            [self queueMusic:MusicInit bytes:musicFormat size:sizeof(musicFormat)]; music = 1;
-        }
-        lastMusic = now;
-    }
-    // A rebuilt mixer leaves nothing to drain until the next packet arrives.
-    if (music && mixerStorage) {
-        AudioMixer *mixer = mixerStorage.mutableBytes;
-        unsigned oldUnderruns = mixer->underruns, oldRebases = mixer->rebases;
-        while (takePCM(mixerStorage.mutableBytes, (FrameTime)(now * AudioRate), pcmScratch)) {
-            [self queueMusic:MusicData bytes:pcmScratch size:AudioChunk];
-        }
-        audioUnderruns += mixer->underruns - oldUnderruns;
-        audioRebases += mixer->rebases - oldRebases;
-        if (now - lastMusic > 1.5) [self finishMusic];
-    }
-    [self flushAudio];
+    [audioOutput setSocket:channels[2].client playing:command.initialized && command.playing];
 }
 - (void)tick:(NSTimer *)timer {
     if (!enabled) return;
@@ -466,6 +391,8 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
 }
 - (void)start {
     if (enabled) return;
+    H6AudioOutput *output = audioOutput;
+    [source setAudioConsumer:^(NSData *packet) { [output appendPCM:packet]; }];
     [H6Journal begin];
     headUnitCurrent = NO;
     began = uptime();
@@ -473,11 +400,9 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
     lines = [NSMutableArray new];
     if (!source.ready) { [self show:source.detail]; return; }
     frames = beats = touches = sessions = skipped = 0;
-    audioBytes = audioDrops = audioOffset = audioUnderruns = audioRebases = audioStreak = 0;
-    music = 0; mixerStorage = 0; [audioPackets removeAllObjects];
-    // The prebuffer setting is read once per session; twelve packets of 20 ms stay
-    // below the socket writer's tolerance either way.
+    // Audio is paced independently of the main-thread USB/video poll.
     prebufferFrames = (unsigned)[H6Settings integer:@"H6AudioBuffer"] * (AudioRate / 1000);
+    [audioOutput beginWithPrebufferFrames:prebufferFrames];
     controlBytes = controlFrames = rejectedControls = 0;
     memset(headerLogs, 0, sizeof(headerLogs));
     firstVideo = nextCheck = nextVideo = 0;
@@ -486,15 +411,14 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
     [UIApplication sharedApplication].idleTimerDisabled = [H6Settings integer:@"H6KeepAwake"] != 0;
     enabled = 1;
     [self show:@"等待 USB 网络，请在车机打开 CarLife"];
-    // 60 Hz leaves 16.7 ms granularity for 20 ms audio chunks and 50 ms video pacing,
-    // and halves the accept/recv/send syscalls the main thread has to issue.
+    // Control/video polling stays on main; audio owns its own 5 ms worker timer.
     poll = [NSTimer scheduledTimerWithTimeInterval:1.0/60 target:self selector:@selector(tick:) userInfo:0 repeats:1];
     [[NSRunLoop mainRunLoop] addTimer:poll forMode:NSRunLoopCommonModes];
 }
 - (void)stop {
     if (!enabled) return;
     [source stop];
-    [self finishMusic]; [self flushAudio];
+    [audioOutput stop];
     enabled = 0;
     [poll invalidate];
     poll = 0;

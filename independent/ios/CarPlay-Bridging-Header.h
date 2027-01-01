@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "ProjectionSource.h"
 #import "Settings.h"
+#import "AudioOutput.h"
+#include "AudioSignal.h"
 #include "VideoRecovery.h"
 #include "SoftwareVideo.h"
 #include "MediaKeys.h"

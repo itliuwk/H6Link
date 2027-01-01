@@ -17,14 +17,14 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('codec_test', ROOT/'tools/test_software_video.py')
 codec=importlib.util.module_from_spec(spec); spec.loader.exec_module(codec)
 
-def test(ffmpeg):
+def check_ui_sources():
     main=(ROOT/'ios/Main.m').read_text(encoding='utf-8')
     settings=(ROOT/'ios/Settings.m').read_text(encoding='utf-8')
     adapter=(ROOT/'ios/CarPlaySource.swift').read_text(encoding='utf-8')
     sink=(ROOT/'ios/CarLifeSink.m').read_text(encoding='utf-8')
-    for marker in ('@"连接",@"设置",@"车机",@"诊断"','keyboardLayoutGuide','contentLayoutGuide','scaledFontForFont',
-                   'UIActivityViewController','popoverPresentationController.sourceView','sink.running','@"车机未上报"',
-                   '@"上次读取的信息','[carplay enterBackground]','[carplay enterForeground]'):
+    for marker in ('H6BottomNavigation','keyboardLayoutGuide','contentLayoutGuide','scaledFontForFont',
+                   'UIActivityViewController','popoverPresentationController.sourceView','sink.running',
+                   '[carplay enterBackground]','[carplay enterForeground]'):
         assert marker in main, marker
     for key in ('H6FPS','H6CRF','H6Mbps','H6AudioBuffer','H6RightHand','H6KeepAwake'):
         assert key in settings and key in main
@@ -43,6 +43,9 @@ def test(ffmpeg):
     text='192.168.42.20:7000 AA:BB:CC:DD:EE:FF version 0.4.0 +1.23s'
     for pattern in (mac,ip): text=re.sub(pattern,'[地址已隐藏]',text)
     assert text=='[地址已隐藏]:7000 [地址已隐藏] version 0.4.0 +1.23s'
+
+def test(ffmpeg):
+    check_ui_sources()
     env=dict(os.environ); env['PATH']=str(codec.base.DEFAULT_LLVM)+os.pathsep+env.get('PATH','')
     software=Path(os.environ['TEMP'])/'H6Link-software-video/host/install'
     with tempfile.TemporaryDirectory(prefix='h6-options-') as temporary:
@@ -87,5 +90,17 @@ def test(ffmpeg):
     (ROOT/f'dist/features-validation-{codec.base.VERSION}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     print(json.dumps(report,ensure_ascii=False))
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--ffmpeg',type=Path,required=True)
-    test(parser.parse_args().ffmpeg)
+    parser=argparse.ArgumentParser(description=__doc__)
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--ffmpeg',type=Path)
+    group.add_argument('--source-only',action='store_true')
+    args=parser.parse_args()
+    if args.source_only:
+        check_ui_sources()
+        report={'version':codec.base.VERSION,'ui_settings_export_source_wiring':'passed',
+                'ip_mac_redaction_patterns':'passed','codec_tests':'not_run',
+                'ui_runtime_tested':False,'device_tested':False}
+        (ROOT/'dist').mkdir(exist_ok=True)
+        (ROOT/f'dist/ui-source-validation-{codec.base.VERSION}.json').write_text(json.dumps(report,indent=2)+chr(10),encoding='utf-8')
+        print(json.dumps(report))
+    else: test(args.ffmpeg)

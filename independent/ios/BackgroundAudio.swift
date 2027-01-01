@@ -2,150 +2,134 @@
 import Foundation
 import AVFoundation
 
-/// Optional rendering of received PCM. Engine setup never runs on RTSP or decode queues.
-final class H6BackgroundAudio {
-    private static let queue = DispatchQueue(label: "H6Link.backgroundAudio", qos: .userInitiated)
-    private let slots = DispatchSemaphore(value: 12)
-    private let state = State()
-    private let lock = NSLock()
-    private var stopped = false
-    var onLog: ((String) -> Void)?
-
-    func append(_ buffer: AVAudioPCMBuffer) {
-        lock.lock()
-        guard !stopped, slots.wait(timeout: .now()) == .success else { lock.unlock(); return }
-        let state = self.state, slots = self.slots, callback = onLog
-        Self.queue.async {
-            defer { slots.signal() }
-            autoreleasepool { state.append(buffer, log: callback) }
-        }
-        lock.unlock()
-    }
-    func stop() {
-        lock.lock()
-        guard !stopped else { lock.unlock(); return }
-        stopped = true
-        let state = self.state
-        Self.queue.async { state.stop() }
-        lock.unlock()
-    }
-    deinit { stop() }
-
-    // Confined to the shared rendering queue. Constructors allocate no audio graph.
-    private final class State {
-        private static var streams = 0
-        private var engine: AVAudioEngine?
-        private var player: AVAudioPlayerNode?
-        private var failed = false
-        private var queued = 0
-        private var playing = false
-        private var active = true
-        private var format: AVAudioFormat?
-        private var activated = false
-
-        func append(_ buffer: AVAudioPCMBuffer, log: ((String) -> Void)?) {
-            guard active, !failed else { return }
-            do {
-                if engine == nil {
-                    let began = ProcessInfo.processInfo.systemUptime
-                    log?("Preparing optional background audio on its own queue")
-                    let session = AVAudioSession.sharedInstance()
-                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                    try session.setActive(true)
-                    activated = true
-                    let candidate = AVAudioEngine(), node = AVAudioPlayerNode()
-                    // Activate the session before creating and connecting the output graph.
-                    guard candidate.outputNode.outputFormat(forBus: 0).sampleRate > 0 else {
-                        throw ConfigurationError("Background audio output route unavailable")
-                    }
-                    candidate.attach(node)
-                    candidate.connect(node, to: candidate.mainMixerNode, format: buffer.format)
-                    node.volume = 0
-                    try candidate.start()
-                    engine = candidate; player = node; format = buffer.format; Self.streams += 1
-                    log?(String(format: "Background audio rendering active; local output muted, PCM forwarded to USB (%.3fs)", ProcessInfo.processInfo.systemUptime - began))
-                }
-                guard let player, let format else { return }
-                let frames = Int(buffer.frameLength), rate = Int(format.sampleRate)
-                // This optional queue cannot block or discard the separately forwarded USB PCM.
-                guard buffer.format == format, queued + frames <= rate / 2 else { return }
-                queued += frames
-                player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                    H6BackgroundAudio.queue.async { [weak self] in
-                        guard let self, self.active else { return }
-                        self.queued = max(0, self.queued - frames)
-                    }
-                }
-                if !playing, queued >= rate / 25 { player.play(); playing = true }
-            } catch {
-                failed = true
-                log?("Background audio unavailable; USB forwarding continues: \(error.localizedDescription)")
-                if activated, Self.streams == 0 { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
-                activated = false
-            }
-        }
-        func stop() {
-            guard active else { return }; active = false
-            player?.stop(); engine?.stop()
-            if engine != nil { Self.streams -= 1 }
-            player = nil; engine = nil; queued = 0
-            if activated, Self.streams == 0 { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
-            activated = false
-        }
-    }
-}
-
-/// Holds the audio session open from connect time. The graph renders one second of
-/// silence, looped at volume zero, so iOS keeps granting background time while the car
-/// shows a silent CarPlay screen and no PCM has arrived yet.
+/// One connection-level owner for wired background rendering. Received streams
+/// never activate, reconfigure or deactivate this session. Background execution
+/// and recovery still depend on iOS policy and the output route.
 final class H6SilentKeepAlive {
-    private let queue = DispatchQueue(label: "H6Link.keepAlive", qos: .utility)
+    private let queue = h6AudioSessionQueue()
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var silence: AVAudioPCMBuffer?
     private var running = false
+    private var activated = false
+    private var interrupted = false
+    private var recoveries = 0
+    private var generation = UUID()
+    private var observers: [NSObjectProtocol] = []
+    private var watchdog: DispatchSourceTimer?
+    private var onLog: ((String) -> Void)?
 
     func start(log: @escaping (String) -> Void) {
         queue.async {
             guard !self.running else { return }
-            self.running = true
+            self.running = true; self.interrupted = false; self.recoveries = 0
+            self.generation = UUID(); self.onLog = log
             do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try session.setActive(true)
-                guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2),
-                      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48000) else {
-                    throw ConfigurationError("静音保活缓冲不可用")
-                }
-                buffer.frameLength = 48000
-                if let planes = buffer.floatChannelData {
-                    for channel in 0..<Int(format.channelCount) {
-                        memset(planes[channel], 0, 48000 * MemoryLayout<Float>.size)
-                    }
-                }
-                let engine = AVAudioEngine(), node = AVAudioPlayerNode()
-                engine.attach(node)
-                engine.connect(node, to: engine.mainMixerNode, format: format)
-                node.volume = 0
-                try engine.start()
-                node.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
-                node.play()
-                self.engine = engine; self.player = node; self.silence = buffer
-                log("已提前激活后台音频会话，静音保活")
+                try self.startGraph()
+                self.observeSession()
+                log("后台音频由有线连接统一管理，单条音频流结束不关闭会话")
             } catch {
-                self.running = false
+                self.finish()
                 log("后台音频会话提前激活失败: \(error.localizedDescription)")
             }
         }
     }
 
-    func stop() {
-        queue.async {
-            guard self.running else { return }
-            self.running = false
-            self.player?.stop(); self.engine?.stop()
-            self.player = nil; self.engine = nil; self.silence = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    private func startGraph() throws {
+        let session = AVAudioSession.sharedInstance()
+        if !activated {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            activated = true
+        }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48000) else {
+            throw ConfigurationError("静音保活缓冲不可用")
+        }
+        buffer.frameLength = 48000
+        if let planes = buffer.floatChannelData {
+            for channel in 0..<Int(format.channelCount) {
+                memset(planes[channel], 0, 48000 * MemoryLayout<Float>.size)
+            }
+        }
+        let candidate = AVAudioEngine(), node = AVAudioPlayerNode()
+        engine = candidate; player = node; silence = buffer
+        candidate.attach(node)
+        candidate.connect(node, to: candidate.mainMixerNode, format: format)
+        node.volume = 0
+        try candidate.start()
+        node.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+        node.play()
+        let routes = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        onLog?(String(format: "后台音频会话已激活 · 路由 %@ · 音量 %.2f · 混音 %d", routes, session.outputVolume,
+                      session.categoryOptions.contains(.mixWithOthers) ? 1 : 0))
+    }
+
+    private func clearGraph() {
+        player?.stop(); engine?.stop()
+        player = nil; engine = nil; silence = nil
+    }
+
+    private func observeSession() {
+        let run = generation
+        for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                self?.queue.async { [weak self] in
+                    guard let self, self.running, self.generation == run else { return }
+                    self.notification(note)
+                }
+            })
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.running, self.generation == run, !self.interrupted,
+                  self.engine?.isRunning != true else { return }
+            self.recoverGraph()
+        }
+        watchdog = timer; timer.resume()
+    }
+
+    private func notification(_ note: Notification) {
+        if note.name == AVAudioSession.interruptionNotification {
+            guard let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber,
+                  let type = AVAudioSession.InterruptionType(rawValue: value.uintValue) else { return }
+            if type == .began {
+                interrupted = true; activated = false; clearGraph()
+                onLog?("后台音频收到系统中断，等待恢复许可")
+                return
+            }
+            let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
+            interrupted = !AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+            onLog?("后台音频系统中断结束 · 允许恢复 \(!interrupted)")
+        } else {
+            activated = false; clearGraph()
+            onLog?("后台音频服务已重置")
+        }
+        // The watchdog applies a two-second retry interval and a connection-wide cap.
+    }
+
+    private func recoverGraph() {
+        guard recoveries < 3 else { return }
+        recoveries += 1; clearGraph()
+        do {
+            try startGraph()
+            onLog?("后台音频引擎已恢复 \(recoveries)/3")
+        } catch {
+            clearGraph()
+            onLog?("后台音频引擎恢复失败 \(recoveries)/3: \(error.localizedDescription)")
         }
     }
+
+    // All work, including failed starts and teardown, stays on the shared queue.
+    private func finish() {
+        running = false; generation = UUID()
+        watchdog?.cancel(); watchdog = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll(); clearGraph()
+        if activated { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        activated = false; onLog = nil
+    }
+
+    func stop() { queue.async { self.finish() } }
 }

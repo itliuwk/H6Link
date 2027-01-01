@@ -18,7 +18,7 @@ import build as base
 ROOT = base.ROOT
 VENDOR = ROOT / 'vendor/tds-car-kit'
 APP_FILES = ('AirPlayCredentials', 'CarPlayAudio', 'CarPlayInfo', 'CarPlayMediaSession',
-             'MediaSockets', 'NativeReceiver', 'ReceiverConfiguration', 'SameDeviceProbe')
+             'MediaSockets', 'NativeReceiver', 'ReceiverConfiguration', 'SameDeviceProbe', 'CarPlayControlBrowser')
 IDENTITY_FILES = ('certificate.p7b', 'leaf.cer', 'private.x963')
 TEMP = Path(os.environ.get('TEMP', tempfile.gettempdir())) / 'H6Link-swift-build'
 DEFAULT_USR = TEMP / 'toolchain/Toolchains/5.10.1+Asserts/usr'
@@ -111,8 +111,15 @@ def build(args):
              '-framework', 'CoreMedia', '-framework', 'CoreVideo', '-framework', 'CoreGraphics'], log)
     dependencies = base.verify_executable(binary.read_bytes())
     info = plistlib.loads(base.info_plist())
-    info['NSLocalNetworkUsageDescription'] = '接收本机 CarPlay 音画并通过 USB 本地网络发送给 H6 车机。'
-    info['NSBonjourServices'] += ['_airplay._tcp', '_tds-carkit._tcp']
+    info["UIApplicationSceneManifest"] = {
+        "UIApplicationSupportsMultipleScenes": False,
+        "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [{
+            "UISceneConfigurationName": "H6Link",
+            "UISceneDelegateClassName": "H6SceneDelegate",
+        }]},
+    }
+    info['NSLocalNetworkUsageDescription'] = '在本机 CarPlay 模式发现与公布接收服务，接收音画；有线模式通过 USB 本地网络连接 H6 车机。'
+    info['NSBonjourServices'] += ['_airplay._tcp', '_tds-carkit._tcp', '_carplay-ctrl._tcp']
     info['UIBackgroundModes'] = ['audio']
     package = work / 'H6Link.ipa'
     with zipfile.ZipFile(package, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -144,6 +151,20 @@ def build(args):
               'ipa': destination.name, 'sha256': hashlib.sha256(destination.read_bytes()).hexdigest(),
               'runtime_dependencies': dependencies, 'device_tested': False,
               'carplay_input_implemented': True, 'audio_output_implemented': True,
+              'audio_output': 'direct PCM relay; independent serial worker; bounded ingress; 20ms paced TCP; adaptive delivery-gap target capped at 750ms; 2s bounded ring; group-safe startup and trimming',
+              'audio_stability_device_tested': False,
+              'wired_audio_session': 'single connection owner; no per-stream muted engines or session deactivation; interruption permission and bounded graph recovery',
+              'audio_diagnostics': 'stream types and lifetime; idle input; decoded frame/nonzero/peak counts; mixed PCM signal on actual USB writes or local submissions; no audio content retained',
+              'connection_modes': {'default': 'wired', 'choices': ['wired', 'local'],
+                                   'switch': 'explicit stop and completed receiver/audio teardown required'},
+              'local_display': 'decode-only 1280x720 HD RGBA; configured 10/15/20 fps cap; foreground inline and fullscreen touch',
+              'local_audio': 'single AVAudioEngine; mixer and render completion pacing; 3x20ms buffers; mixable speaker-capable session prepared before CarPlay; override only self CarAudio/AirPlay routes, max 3 requests >=2s apart; block feedback while remote; preserve nonremote routes; route/render/signal records in copied summary',
+              'local_mode_device_tested': False,
+              'local_connection_recovery': 'Wi-Fi IPv4 request; 20s TCP timeout then one loopback retry without Wi-Fi handoff; 45s final deadline; explicit stop still required',
+              'local_black_screen_fix_device_confirmed': False,
+              'local_video_user_confirmed_in_version': '0.4.11',
+              'local_discovery': 'local mode restores upstream AirPlay/TDS Bonjour publication and observation-only CarPlay control browsing; wired mode keeps discovery disabled',
+              'local_connection_diagnostics': 'bounded session request sequence/ACK receipt counts, Bonjour browser state and listener/connection waiting errors; no credentials or nearby endpoint names',
               'steering_media_keys': 'CarLife SEEK_ADD/SEEK_SUB to separate CarPlay Consumer HID next/previous press and release',
               'media_keys_device_tested': False,
               'video_output': 'CPU FFmpeg H.264 decode and x264 Baseline 3.1 all-IDR encode, 1280x720, configurable 10/15/20 fps, CRF18-26, VBV6-14Mbps',
@@ -151,9 +172,20 @@ def build(args):
               'software_build': json.loads((software.parent / 'build.json').read_text()),
               'background_audio_mode': True, 'background_device_tested': False,
               'microphone_input_implemented': False,
-              'interactive_preview': '640x360 RGBA, up to 10 fps, foreground connection page only, one pending image, single touch',
+              'interactive_preview': '1280x720 HD RGBA, up to 10 fps, foreground connection page only, one pending image, single touch',
               'preview_device_tested': False,
-              'wifi_credentials': 'iOS Keychain generic password record, device-only while unlocked, no cloud sync',
+              'fullscreen_preview': 'system landscape scene-backed window; full 1280x720 aspect-fit image inside landscape safe area; uniform touch scaling; 56pt separate left control rail avoids clock/dock overlap; icon-only 44pt close; safe-area changes relayout and cancel touch; hidden status bar and auto-hidden home indicator; inline aspect-fit restored on exit; rotated canvas fallback',
+              'previous_release_user_feedback': {'version': '0.4.16', 'status': 'user reported all self-tested functions working; current navigation update not device tested'},
+              'navigation': {'pages': ['connection', 'settings', 'diagnostics'], 'position': 'floating bottom',
+                             'head_unit_page_removed': True, 'material': 'runtime public UIGlassEffect regular on iOS 26+; system thin material fallback',
+                             'selection': 'one custom mint capsule; transparent button backgrounds in all states; accessibility selected trait retained',
+                             'accessibility': 'opaque reduce-transparency fallback; reduced-motion selection; contrast and dynamic type; selected button traits',
+                             'layout': 'keyboard guide bottom anchor; content and indicator insets reserve bar height; three retained scroll pages'},
+              'navigation_device_tested': False,
+              'fullscreen_device_tested': False,
+              'wifi_credentials': 'iOS Keychain generic password record, device-only while unlocked, no cloud sync; atomic draft and up to 64 saved SSID/password/channel profiles',
+              'wifi_saved_profiles': 'explicit save; exact case-sensitive SSID overwrite or append; tap to fill; delete; legacy single-network migration; no passwords in list metadata',
+              'wifi_profiles_device_tested': False,
               'startup_auto_connect': 'default off, once per cold process activation, no repeat after manual stop or failure',
               'credentials_device_tested': False,
               'identity': 'local user-provided material bundled only in this IPA',

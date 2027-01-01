@@ -18,14 +18,22 @@ final class SameDeviceProbe {
     private var messageBytes = Data()
     private var requested = false
     private var controlConnected = false
+    // Diagnostic receipt tracking only. ACK is not session acceptance or authentication.
+    private var pendingSessionSequences = [UInt8]()
+    private var sessionRequests = 0
+    private var sessionReceipts = 0
     private var expectsLocalControl = true
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
+    var onControlTimeout: (() -> Void)?
+    private var controlTimeout: TimeInterval = 45
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true,
+               controlTimeout: TimeInterval = 45) {
         stop(); active = true; self.identity = identity; self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
+        self.controlTimeout = max(15, min(90, controlTimeout))
         let run = generation
         transport.onData = { [weak self] data in self?.receive(data) }
         do {
@@ -45,16 +53,13 @@ final class SameDeviceProbe {
                 guard let self, self.active, self.generation == run, !self.requested else { return }
                 self.finish("Session startup timed out (link=\(self.linked), authenticated=\(self.authenticated), identified=\(self.identified))")
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-                guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
-                self.finish("No CarPlay control connection received. Check the Wi-Fi name, password and channel, then retry.")
-            }
         } catch { finish("Same-device transport failed: \(error.localizedDescription)") }
     }
     func stop() {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
+        pendingSessionSequences.removeAll(); sessionRequests = 0; sessionReceipts = 0
     }
     func didConnectControl() {
         guard active else { return }
@@ -62,20 +67,41 @@ final class SameDeviceProbe {
         stage("CarPlay control connected; negotiating session")
     }
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
-        let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
-        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+        let wifi: AccessoryMessages.WiFi?
+        if configuration.loopbackSession {
+            guard configuration.address == "127.0.0.1" else { throw ConfigurationError("Loopback session requires the loopback address") }
+            wifi = nil
+        } else {
+            wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
+        }
+        let sentSequence = try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi))
+        pendingSessionSequences.append(sentSequence); sessionRequests += 1
+        onLog?("Session request sent: attempt=\(sessionRequests), link-sequence=\(sentSequence)")
+    }
+    private func armControlTimeout() {
+        let run = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + controlTimeout) { [weak self] in
+            guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
+            let callback = self.onControlTimeout
+            let message = "CarPlay control TCP timeout after session request (no video/audio received)"
+            self.onLog?("Session request receipts: sent=\(self.sessionRequests), link-acknowledged=\(self.sessionReceipts), pending=\(self.pendingSessionSequences.count); link ACK does not confirm session acceptance")
+            self.onLog?(message)
+            self.stop()
+            if let callback { callback() } else { self.onFinished?(message) }
+        }
     }
     private func stage(_ message: String) { onLog?(message); onStage?(message) }
     private func finish(_ message: String) { onLog?(message); stop(); onFinished?(message) }
     private func ack() throws {
         try transport.send(IAP2Packet(control: 0x40, sequence: sequence, acknowledgement: acknowledgement, session: 0).encoded())
     }
-    private func send(_ message: IAP2Message) throws {
+    @discardableResult private func send(_ message: IAP2Message) throws -> UInt8 {
         sequence &+= 1
         try transport.send(IAP2Packet(control: 0x40, sequence: sequence, acknowledgement: acknowledgement,
             session: session, payload: message.encoded()).encoded())
         onLog?(String(format: "TX iAP2 message 0x%04X", message.id))
+        return sequence
     }
     private func receive(_ data: Data) {
         guard active else { return }
@@ -86,6 +112,12 @@ final class SameDeviceProbe {
                 case .packet(let packet):
                     acknowledgement = packet.sequence
                     if packet.control & 0x20 != 0 { throw ProtocolError.malformed("iOS reset the iAP2 link") }
+                    if packet.control & 0x40 != 0, packet.control & 0x80 == 0,
+                       let index = pendingSessionSequences.firstIndex(of: packet.acknowledgement) {
+                        sessionReceipts += index + 1
+                        pendingSessionSequences.removeFirst(index + 1)
+                        onLog?("Session request link ACK: sequence=\(packet.acknowledgement), acknowledged=\(sessionReceipts)/\(sessionRequests) (transport receipt only)")
+                    }
                     if packet.control & 0x80 != 0 {
                         guard packet.payload.count >= 13 else { throw ProtocolError.malformed("short iAP2 SYN") }
                         session = packet.payload[packet.payload.startIndex + 10]
@@ -135,7 +167,7 @@ final class SameDeviceProbe {
                     onLog?("CarPlay availability transport \(group.id): \(value)")
                 }
             }
-            if controlConnected || (!expectsLocalControl && requested) { return }
+            if controlConnected || requested { return }
             try requestSession(configuration)
             if !requested && expectsLocalControl {
                 let run = generation
@@ -148,6 +180,8 @@ final class SameDeviceProbe {
                 }
             }
             requested = true
+            if expectsLocalControl { armControlTimeout() }
+            onLog?("CarPlay request route: \(configuration.loopbackSession ? "loopback; no Wi-Fi handoff" : "Wi-Fi IPv4; saved Wi-Fi profile")")
             stage(expectsLocalControl
                 ? "CarPlay session requested on \(configuration.address):\(configuration.port); awaiting TCP connection"
                 : "CarPlay requested on \(configuration.name) (\(configuration.address):\(configuration.port)). Keep this app open and check the iPad display.")

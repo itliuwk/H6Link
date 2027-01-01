@@ -59,13 +59,13 @@
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
     unsigned x,y; CGPoint p=[touch locationInView:self];
-    return self.controlEnabled && picture.image && h6PreviewPoint(self.bounds.size.width,self.bounds.size.height,p.x,p.y,0,&x,&y);
+    return self.controlEnabled && picture.image && h6PreviewPointWithMode(self.bounds.size.width,self.bounds.size.height,p.x,p.y,0,self.fillsBounds,&x,&y);
 }
 - (void)handleGesture:(H6PreviewGesture *)recognizer {
     UIGestureRecognizerState state=recognizer.state;
     if(state==UIGestureRecognizerStateCancelled || state==UIGestureRecognizerStateFailed) { [self cancelInteraction]; return; }
     unsigned x,y;
-    if(!h6PreviewPoint(self.bounds.size.width,self.bounds.size.height,recognizer.point.x,recognizer.point.y,1,&x,&y)) { [self cancelInteraction]; return; }
+    if(!h6PreviewPointWithMode(self.bounds.size.width,self.bounds.size.height,recognizer.point.x,recognizer.point.y,1,self.fillsBounds,&x,&y)) { [self cancelInteraction]; return; }
     if(state==UIGestureRecognizerStateBegan) sending=self.onTouch && self.onTouch(0,x,y);
     else if(sending && state==UIGestureRecognizerStateChanged) {
         if(!self.onTouch || !self.onTouch(2,x,y)) [self cancelInteraction];
@@ -77,6 +77,11 @@
     if(_controlEnabled==enabled) return;
     _controlEnabled=enabled;
     if(!enabled) { [self cancelInteraction]; gesture.enabled=NO; } else gesture.enabled=YES;
+}
+- (void)setFillsBounds:(BOOL)fills {
+    if(_fillsBounds==fills) return;
+    [self cancelInteraction]; _fillsBounds=fills;
+    picture.contentMode=fills ? UIViewContentModeScaleToFill : UIViewContentModeScaleAspectFit;
 }
 - (void)cancelInteraction {
     if(sending) { sending=NO; if(self.onTouch) self.onTouch(3,0,0); }

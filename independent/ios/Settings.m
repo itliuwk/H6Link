@@ -7,7 +7,7 @@
     static dispatch_once_t once;
     dispatch_once(&once, ^{ [[NSUserDefaults standardUserDefaults] registerDefaults:@{
         @"H6Quality":@2, @"H6FPS":@20, @"H6CRF":@18, @"H6Mbps":@14,
-        @"H6AudioBuffer":@80, @"H6RightHand":@0, @"H6KeepAwake":@1, @"H6Channel":@36, @"H6AutoConnect":@0}]; });
+        @"H6AudioBuffer":@80, @"H6RightHand":@0, @"H6KeepAwake":@1, @"H6Channel":@36, @"H6AutoConnect":@0, @"H6DisplayMode":@0}]; });
 }
 + (NSInteger)integer:(NSString *)key {
     [self registerDefaults];
@@ -15,9 +15,9 @@
     NSArray *allowed = @{ @"H6Quality":@[@0,@1,@2,@3], @"H6FPS":@[@10,@15,@20],
         @"H6CRF":@[@18,@20,@21,@22,@24,@26], @"H6Mbps":@[@6,@8,@10,@12,@14],
         @"H6AudioBuffer":@[@60,@80,@120,@160], @"H6RightHand":@[@0,@1],
-        @"H6KeepAwake":@[@0,@1], @"H6AutoConnect":@[@0,@1] }[key];
+        @"H6KeepAwake":@[@0,@1], @"H6AutoConnect":@[@0,@1], @"H6DisplayMode":@[@0,@1] }[key];
     if (allowed && ![allowed containsObject:@(v)]) {
-        NSDictionary *fallback = @{@"H6Quality":@2,@"H6FPS":@20,@"H6CRF":@18,@"H6Mbps":@14,@"H6AudioBuffer":@80,@"H6RightHand":@0,@"H6KeepAwake":@1,@"H6AutoConnect":@0};
+        NSDictionary *fallback = @{@"H6Quality":@2,@"H6FPS":@20,@"H6CRF":@18,@"H6Mbps":@14,@"H6AudioBuffer":@80,@"H6RightHand":@0,@"H6KeepAwake":@1,@"H6AutoConnect":@0,@"H6DisplayMode":@0};
         return [fallback[key] integerValue];
     }
     if ([key isEqualToString:@"H6Channel"] && (v<1 || v>196)) return 36;
@@ -34,7 +34,12 @@
     [self setInteger:[mbps[preset] integerValue] key:@"H6Mbps"];
 }
 + (NSString *)summary {
-    return [NSString stringWithFormat:@"%@ · 1280×720 · %ld fps · CRF %ld · VBV %ld Mbps\n音频预缓冲 %ld ms · %@驾驶位 · 前台保持亮屏 %@",
+    if([self integer:@"H6DisplayMode"]==1) {
+        return [NSString stringWithFormat:@"本机 CarPlay · 1280×720 HD · 最高 %ld fps · 仅解码显示\n音频预缓冲 %ld ms · %@驾驶位 · 前台保持亮屏 %@",
+                (long)[self integer:@"H6FPS"],(long)[self integer:@"H6AudioBuffer"],
+                [self integer:@"H6RightHand"] ? @"右侧" : @"左侧",[self integer:@"H6KeepAwake"] ? @"开启" : @"关闭"];
+    }
+    return [NSString stringWithFormat:@"有线车机 · %@ · 1280×720 · %ld fps · CRF %ld · VBV %ld Mbps\n音频预缓冲 %ld ms · %@驾驶位 · 前台保持亮屏 %@",
         @[@"流畅",@"均衡",@"高清",@"自定义"][[self integer:@"H6Quality"]],
         (long)[self integer:@"H6FPS"], (long)[self integer:@"H6CRF"], (long)[self integer:@"H6Mbps"],
         (long)[self integer:@"H6AudioBuffer"], [self integer:@"H6RightHand"] ? @"右侧" : @"左侧",

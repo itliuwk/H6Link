@@ -48,6 +48,7 @@ static unsigned be32(const unsigned char *p) {
 - (void)stop { }
 - (BOOL)hardKey:(unsigned)key { return NO; }
 - (NSData *)nextAudio { return 0; }
+- (void)setAudioConsumer:(void (^)(NSData *))consumer { }
 - (NSString *)name { return @"独立测试画面"; }
 - (NSString *)detail {
     return [NSString stringWithFormat:@"%@ · 点击切换 %u 次\n触控 %u 条 · 坐标 %u, %u",

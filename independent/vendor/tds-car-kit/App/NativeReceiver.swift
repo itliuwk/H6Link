@@ -55,7 +55,10 @@ final class NativeReceiver {
                     "flags": "0x4", "model": "TDSCarKit1,1", "srcvers": "509.11", "protovers": "1.1",
                     "pi": airPlayIdentity.identifier, "pk": airPlayIdentity.signingKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()]
                 candidate.service = NWListener.Service(name: configuration.name, type: "_airplay._tcp", txtRecord: NWTXTRecord(txt))
-                candidate.serviceRegistrationUpdateHandler = { [weak self] change in self?.log("Bonjour registration: \(change)") }
+                candidate.serviceRegistrationUpdateHandler = { [weak self, weak candidate] change in
+                    guard let self, self.generation == generation, self.listener === candidate else { return }
+                    self.log("Bonjour registration: \(change)")
+                }
             }
             listener = candidate
             candidate.stateUpdateHandler = { [weak self, weak candidate] state in
@@ -65,6 +68,7 @@ final class NativeReceiver {
                     guard let actualPort = candidate.port?.rawValue else { self.fail("Listener did not receive a port"); return }
                     self.log("Native RTSP listener ready on port \(actualPort)")
                     let advertiseDiscovery = advertise
+                    let listeningCallback = self.onListening
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         if advertiseDiscovery {
@@ -75,8 +79,10 @@ final class NativeReceiver {
                             self.discoveryService?.stop(); self.discoveryService = service; service.publish()
                             self.onLog?("Publishing \(configuration.name) on \(ReceiverConfiguration.discoveryType)")
                         }
-                        self.onListening?(actualPort)
+                        listeningCallback?(actualPort)
                     }
+                case .waiting(let error):
+                    self.log("Native RTSP listener waiting: \(error)")
                 case .failed(let error):
                     if port != nil, case .posix(.EADDRINUSE) = error {
                         self.log("Port \(port!) is occupied; requesting a free port")
@@ -90,17 +96,25 @@ final class NativeReceiver {
                 guard let self, self.generation == generation, self.listener === candidate,
                       self.connections.count < 8 else { connection.cancel(); return }
                 let id = UUID(); self.connections[id] = connection
+                self.log("Control TCP accepted; waiting for connection readiness")
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state
                 if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
                 connection.stateUpdateHandler = { [weak self, weak connection] update in
-                    guard let self, let connection else { return }
+                    guard let self, let connection, self.generation == generation,
+                          self.connections[id] === connection else { return }
                     switch update {
                     case .ready:
                         self.log("Incoming control connection")
-                        DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
+                        let callback = self.onControlConnected
+                        DispatchQueue.main.async { callback?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
-                    case .failed, .cancelled:
+                    case .waiting(let error):
+                        self.log("Control TCP waiting: \(error)")
+                    case .failed(let error):
+                        self.log("Control TCP failed: \(error)")
+                        state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
+                    case .cancelled:
                         state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
                     default: break
                     }
@@ -116,10 +130,16 @@ final class NativeReceiver {
         } catch { fail("Could not create listener: \(error)") }
     }
     private func fail(_ message: String) {
+        let callback = onFailure
         log(message); stopOnQueue()
-        DispatchQueue.main.async { [weak self] in self?.onFailure?() }
+        DispatchQueue.main.async { callback?() }
     }
-    func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+    func stop(completion: (() -> Void)? = nil) {
+        queue.async { [weak self] in
+            self?.stopOnQueue()
+            if let completion { DispatchQueue.main.async(execute: completion) }
+        }
+    }
     func touch(x: UInt16, y: UInt16, down: Bool) {
         queue.async { [weak self] in self?.sessions.values.first(where: { $0.media != nil })?.media?.touch(x: x, y: y, down: down) }
     }
@@ -275,5 +295,8 @@ final class NativeReceiver {
             return RTSPResponse(status: 501, reason: "Not Implemented")
         }
     }
-    private func log(_ message: String) { DispatchQueue.main.async { [weak self] in self?.onLog?(message) } }
+    private func log(_ message: String) {
+        let callback = onLog
+        DispatchQueue.main.async { callback?(message) }
+    }
 }

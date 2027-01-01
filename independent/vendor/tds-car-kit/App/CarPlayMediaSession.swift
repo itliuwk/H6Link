@@ -15,6 +15,7 @@ final class CarPlayMediaSession {
     private var timing: MediaTiming?
     private var audio: [Int: CarPlayAudio] = [:]
     private let audioEnabled: Bool
+    private var nextAudioState = 0.0
     private var eventCipher: ControlCipher?
     private var eventParser = RTSPParser(allowResponses: true)
     private var screen: ScreenStream?
@@ -43,13 +44,15 @@ final class CarPlayMediaSession {
                           let bits = stream["audioFormat"] as? NSNumber else { throw ProtocolError.malformed("audio setup fields") }
                     let format = try ReceiverAudioFormat(bits: bits.uint64Value)
                     let audioType = (stream["audioType"] as? String ?? "").lowercased()
+                    let label = ["compatibility", "default", "media", "alert", "telephony", "speechrecognition"].contains(audioType) ? audioType : "unspecified"
+                    onLog?("Audio SETUP type=\(type), audioType=\(label), format=\(bits)")
                     let requestsMicrophone = type.intValue == 100 && ["telephony", "speechrecognition", "default"].contains(audioType)
                         && ((stream["input"] as? Bool) == true || (stream["dataPort"] as? NSNumber)?.intValue ?? 0 > 0)
                     let microphonePort = requestsMicrophone ? (stream["dataPort"] as? NSNumber).flatMap { UInt16(exactly: $0.intValue) }.flatMap { $0 > 0 ? $0 : nil } : nil
                     audio.removeValue(forKey: type.intValue)?.stop()
                     let output = try CarPlayAudio(queue: queue, secret: secret, peerAddress: peerAddress,
-                        connectionID: connectionID.uint64Value, format: format, microphonePort: nil, localPlayback: false, backgroundRendering: true)
-                    output.onLog = { [weak self] in self?.onLog?($0) }
+                        connectionID: connectionID.uint64Value, format: format, microphonePort: nil, localPlayback: false)
+                    output.onLog = { [weak self] in self?.onLog?("[audio \(type)] \($0)") }
                     let streamID = type.intValue
                     output.onPCM = { [weak self] in self?.onPCM?($0, streamID) }
                     if microphonePort != nil { onLog?("H6Link voice input is unavailable in this build") }
@@ -57,7 +60,7 @@ final class CarPlayMediaSession {
                     replies.append(["type": type, "dataPort": output.dataPort, "controlPort": output.controlPort,
                                     "streamConnectionID": connectionID])
                     onLog?("Audio stream \(type) ready: \(format.name) \(format.sampleRate) Hz / \(format.channels) channels")
-                    onLog?(String(format: "Audio SETUP completed in %.3fs; background graph deferred until PCM", ProcessInfo.processInfo.systemUptime - setupBegan))
+                    onLog?(String(format: "Audio SETUP completed in %.3fs; PCM relay only, session owned by connection/output", ProcessInfo.processInfo.systemUptime - setupBegan))
                     continue
                 }
                 guard type.intValue == 110, let connectionID = stream["streamConnectionID"] as? NSNumber else {
@@ -152,6 +155,12 @@ final class CarPlayMediaSession {
         eventListener = nil; videoListener = nil; event = nil; video = nil; timing = nil; screen = nil; eventCipher = nil
     }
     func feedback() throws -> Data? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now >= nextAudioState {
+            nextAudioState = now + 10
+            let types = audio.keys.sorted().map(String.init).joined(separator: ",")
+            onLog?("Audio stream state: active=\(types.isEmpty ? "none" : types)")
+        }
         guard !audio.isEmpty, let timing else { return nil }
         let streams = audio.map { $0.value.feedback(type: $0.key, ntp: timing.timestamp()) }
         return try PropertyListSerialization.data(fromPropertyList: ["streams": streams], format: .binary, options: 0)
@@ -162,6 +171,7 @@ final class CarPlayMediaSession {
               let streams = values["streams"] as? [[String: Any]] else { stop(); return true }
         for stream in streams {
             guard let type = stream["type"] as? NSNumber else { continue }
+            onLog?("Peer requested TEARDOWN stream \(type)")
             if type.intValue == 110 { video?.stop(); video = nil; videoListener?.stop(); videoListener = nil; screen = nil }
             audio.removeValue(forKey: type.intValue)?.stop()
         }

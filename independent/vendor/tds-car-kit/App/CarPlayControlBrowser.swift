@@ -6,21 +6,42 @@ import Darwin
 /// service can be matched to the intended phone; never triggers unrelated peers.
 final class CarPlayControlBrowser {
     private var browser: NWBrowser?
+    private var lastCount: Int?
     var onLog: ((String) -> Void)?
+    var onState: ((String) -> Void)?
     func start() {
         stop()
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_carplay-ctrl._tcp", domain: nil), using: .tcp)
         self.browser = browser
-        browser.stateUpdateHandler = { [weak self] state in
-            if case .failed(let error) = state { self?.onLog?("CarPlay control discovery failed: \(error.localizedDescription)") }
+        onState?("正在启动")
+        onLog?("CarPlay control discovery starting (observation only)")
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            guard let self, let browser, self.browser === browser else { return }
+            switch state {
+            case .ready:
+                self.onState?("浏览已就绪")
+                self.onLog?("CarPlay control discovery ready (does not prove CarPlay availability)")
+            case .waiting(let error):
+                self.onState?("等待网络或权限")
+                self.onLog?("CarPlay control discovery waiting: \(error)")
+            case .failed(let error):
+                self.onState?("发现失败")
+                self.onLog?("CarPlay control discovery failed: \(error)")
+            default: break
+            }
         }
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            self?.onLog?("CarPlay control services discovered: \(results.count)")
-            for result in results { self?.onLog?("CarPlay control endpoint: \(result.endpoint)") }
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            guard let self, let browser, self.browser === browser, self.lastCount != results.count else { return }
+            self.lastCount = results.count
+            // Counts only: nearby device names and endpoints are not diagnostic payloads.
+            self.onLog?("CarPlay control services discovered: \(results.count) (identity not established)")
         }
         browser.start(queue: .main)
     }
-    func stop() { browser?.cancel(); browser = nil }
+    func stop() {
+        let old = browser; browser = nil; lastCount = nil
+        old?.stateUpdateHandler = nil; old?.browseResultsChangedHandler = nil; old?.cancel()
+    }
 }
 
 /// Explicitly choose a TDS Car Kit

@@ -2,7 +2,7 @@
 
 ## 独立版开发
 
-独立 iOS 工程位于 [independent](independent/README.md)，当前版本 0.4.4。已接入同机 CarPlay 接收、USB CarLife 音画输出、触控回传、手机实时预览与连接设置。构建方法和功能限制见 [独立版说明](independent/README.md)，本版设备验收项目见 [0.4.4 验收说明](independent/DEVICE-TEST-0.4.4.md)。本版降温与节能行为仍待 iPhone 和实车验证。
+独立 iOS 工程位于 [independent](independent/README.md)，当前版本 0.4.18（build 31）。修复底部导航选中项的重复底色，只保留一层绿色胶囊；底部玻璃导航仍为“连接、设置、诊断”三项。音频、连接、视频及等比例全屏源码与 0.4.17 一致。构建见 [独立版说明](independent/README.md)，验收见 [0.4.18 验收说明](independent/DEVICE-TEST-0.4.18.md)。本版导航外观尚需 iPhone 实测。
 
 仓库根目录包含 Rust workspace、Windows 原型与 `CarLifeOutput/` 共享头文件，`independent/` 包含 iOS 源码、构建工具、测试资源和第三方完整源码与许可。构建产物输出到 `independent/dist/`，该目录和本地调试、身份材料不纳入 Git。
 

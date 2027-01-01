@@ -5,30 +5,56 @@ import UIKit
 import AVFoundation
 import Darwin
 
+// One relay per receiver generation. Stopping it rejects callbacks already in flight;
+// neither PCM data nor one dispatch block per packet passes through the UI queue.
+private final class H6PCMRelay {
+    private let lock = NSLock()
+    private let consumer: ((Data) -> Void)?
+    private var active = true
+    private var received = 0
+    private var rejected = 0
+    init(consumer: ((Data) -> Void)?) { self.consumer = consumer }
+    func append(_ packet: Data?) {
+        lock.lock(); defer { lock.unlock() }
+        guard active else { return }
+        received += 1
+        guard let packet, let consumer else { rejected += 1; return }
+        consumer(packet)
+    }
+    func snapshot(stop: Bool = false) -> (received: Int, rejected: Int) {
+        lock.lock(); defer { lock.unlock() }
+        if stop { active = false }
+        return (received, rejected)
+    }
+}
+
 @objc(H6CarPlaySource)
 final class H6CarPlaySource: NSObject, H6ProjectionSource {
     private let receiver = NativeReceiver()
     private let probe = SameDeviceProbe()
+    private let controlBrowser = CarPlayControlBrowser()
+    private var discoveryState = "未启用"
     private var identity: AccessoryIdentity?
     private var configuration: ReceiverConfiguration?
     private var lines = [String]()
     private var video = [Data]()
-    private var audio = [Data]()
+    private var audioConsumer: ((Data) -> Void)?
+    private var audioRelay: H6PCMRelay?
     private var active = false
     private var generation = UUID()
     private var videoBytes = 0
-    private var audioBytes = 0
     private var receivedVideo = 0
     private var convertedVideo = 0
     private var discardedInput = 0
     private var skippedImages = 0
     private var recoveryAttempts = 0
     private var transcoder: H6VideoTranscoder?
-    private var receivedAudio = 0
-    private var dropped = 0
+    private var receivedAudioBase = 0
+    private var droppedBase = 0
+    private var receivedAudio: Int { receivedAudioBase + (audioRelay?.snapshot().received ?? 0) }
+    private var dropped: Int { droppedBase + (audioRelay?.snapshot().rejected ?? 0) }
     private var touches = 0
     private var began = ProcessInfo.processInfo.systemUptime
-    private let audioSlots = DispatchSemaphore(value: 12)
     private var status = "等待填写当前 Wi-Fi 名称与密码"
     private var touching = false
     private enum TouchOwner { case none, car, preview }
@@ -38,6 +64,18 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
     private var previewHasFrame = false
     private var releaseWork: DispatchWorkItem?
     private let keepAlive = H6SilentKeepAlive()
+    private var displayLocally = false
+    private var loopbackAttempted = false
+    private var controlConnected = false
+    private var connectionState = "尚未连接"
+    @objc var localDisplay: Bool {
+        get { displayLocally }
+        set { if !active { displayLocally = newValue } }
+    }
+    @objc var localDashboard: NSDictionary {
+        ["active": active, "status": status, "state": connectionState, "frames": convertedVideo,
+         "touches": touches, "resolution": videoFormat]
+    }
     @objc var onPreview: ((UIImage) -> Void)?
     @objc var previewControlReady: Bool { active && !background && previewEnabled && previewHasFrame && transcoder != nil }
     @objc func setPreviewEnabled(_ enabled: Bool) {
@@ -115,7 +153,8 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
     var ready: Bool { identity != nil && configuration != nil }
     var name: String { "独立 CarPlay 接收" }
     var detail: String {
-        "\(status)\n视频状态 \(videoState)\n\(videoFormat)\n输入视频 \(receivedVideo) 包 · 转码 \(convertedVideo) 帧\n输入丢弃 \(discardedInput) 包 · 图像合并 \(skippedImages) 帧 · 自动恢复 \(recoveryAttempts)/2\nPCM \(receivedAudio) 包 · 输出丢弃 \(dropped) 包\n触控回传 \(touches) 条\n" + lines.joined(separator: "\n")
+        let discovery = localDisplay ? "本机服务发现 \(discoveryState)\n" : ""
+        return "\(status)\n模式 \(localDisplay ? "本机 CarPlay" : "有线车机") · \(connectionState)\n" + discovery + "TCP 回连 \(controlConnected ? "已收到" : "未收到") · 本地回环回退 \(loopbackAttempted ? "已尝试" : "未使用")\n视频状态 \(videoState)\n\(videoFormat)\n输入视频 \(receivedVideo) 包 · \(localDisplay ? "显示" : "转码") \(convertedVideo) 帧\n输入丢弃 \(discardedInput) 包 · 图像合并 \(skippedImages) 帧 · 自动恢复 \(recoveryAttempts)/2\nPCM \(receivedAudio) 包 · 输出丢弃 \(dropped) 包\n触控回传 \(touches) 条\n" + lines.joined(separator: "\n")
     }
     private var outputFPS: UInt32 = 20
     // Zero means the user's setting decides; a hot device lowers the pacing cap instead
@@ -151,22 +190,36 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         transcoder?.setMediaPaused(false)
         guard !active, configuration != nil, identity != nil else { return }
         active = true; began = ProcessInfo.processInfo.systemUptime
-        receivedVideo = 0; convertedVideo = 0; receivedAudio = 0; dropped = 0; touches = 0; lines.removeAll()
+        loopbackAttempted = false; controlConnected = false; connectionState = "正在建立连接"
+        receivedVideo = 0; convertedVideo = 0; receivedAudioBase = 0; droppedBase = 0; touches = 0; lines.removeAll()
         discardedInput = 0; skippedImages = 0; recoveryAttempts = 0
         resumeSessionNeeded = false; videoState = "等待视频"
         videoFormat = "等待视频格式"
         // Activate the audio session now, not on the first PCM buffer: a silent CarPlay
         // screen (no media playing) would otherwise leave iOS free to suspend the app.
-        keepAlive.start { [weak self] message in self?.log(message) }
+        if !localDisplay { keepAlive.start { [weak self] message in self?.log(message) } }
         beginSession()
     }
     private func beginSession() {
-        guard active, let configuration, let identity else { return }
+        guard active, var configuration, let identity else { return }
+        controlBrowser.stop()
+        discoveryState = localDisplay ? "等待接收器" : "未启用"
+        if localDisplay && loopbackAttempted {
+            configuration.address = "127.0.0.1"
+            configuration.loopbackSession = true
+        }
+        controlConnected = false
         generation = UUID()
         reset()
         let run = generation
+        controlBrowser.onLog = { [weak self] message in
+            guard let self, self.active, self.generation == run else { return }; self.log(message)
+        }
+        controlBrowser.onState = { [weak self] state in
+            guard let self, self.active, self.generation == run else { return }; self.discoveryState = state
+        }
         let inputBase = receivedVideo, discardedBase = discardedInput, skippedBase = skippedImages
-        let converter = H6VideoTranscoder()
+        let converter = H6VideoTranscoder(localDisplay: localDisplay)
         transcoder = converter
         converter.setBackground(background)
         converter.setPreviewEnabled(previewEnabled)
@@ -174,6 +227,10 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         converter.onPreview = { [weak self] image in
             guard let self, self.active, self.generation == run, self.previewEnabled, !self.background else { return }
             self.previewHasFrame = true
+            if self.localDisplay {
+                self.convertedVideo += 1; self.videoState = "正在显示本机画面"
+                self.connectionState = "本机 CarPlay 正在显示"
+            }
             self.onPreview?(image)
         }
         converter.onState = { [weak self] message in
@@ -183,6 +240,7 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         converter.onFormat = { [weak self] format in
             guard let self, self.active, self.generation == run else { return }
             self.videoFormat = format
+            self.connectionState = "正在接收 CarPlay 视频"
         }
         converter.onStatistics = { [weak self] received, discarded, skipped in
             guard let self, self.active, self.generation == run else { return }
@@ -202,6 +260,7 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
             guard let self, self.active, self.generation == run else { return }
             self.status = message; self.log(message)
             self.videoState = message
+            self.connectionState = "视频处理失败，请停止后重试"
             self.transcoder = nil
             // Keep confirmed USB sound and touch available when the codec fails.
         }
@@ -209,10 +268,11 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
             guard let self, self.active, self.generation == run, self.transcoder != nil else { return }
             // Output pictures are independent IDRs, so discard the oldest on congestion.
             while !self.video.isEmpty && (self.video.count >= 3 || self.videoBytes + data.count > 6 * 1024 * 1024) {
-                self.videoBytes -= self.video.removeFirst().count; self.dropped += 1
+                self.videoBytes -= self.video.removeFirst().count; self.droppedBase += 1
             }
             self.video.append(data); self.videoBytes += data.count; self.convertedVideo += 1
             self.videoState = "正在输出兼容视频"
+            self.connectionState = "正在输出车机视频"
             self.status = "CarPlay 视频已转码，等待车机显示确认"
         }
         receiver.onLog = { [weak self] message in
@@ -222,34 +282,31 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         receiver.onListening = { [weak self] port in
             guard let self, self.active, self.generation == run else { return }
             var actual = configuration; actual.port = port
+            self.connectionState = "等待 CarPlay 回连"
             self.status = "正在请求本机 CarPlay，请接受系统提示"
-            self.probe.start(configuration: actual, identity: identity)
+            self.log("Session endpoint route=\(actual.loopbackSession ? "loopback" : "Wi-Fi"), address=\(actual.address), port=\(actual.port), mode=\(self.localDisplay ? "local" : "wired")")
+            if self.localDisplay { self.controlBrowser.start() }
+            self.probe.start(configuration: actual, identity: identity,
+                             controlTimeout: self.localDisplay && !self.loopbackAttempted ? 20 : 45)
         }
         receiver.onControlConnected = { [weak self] in
             guard let self, self.active, self.generation == run else { return }
+            self.controlConnected = true; self.connectionState = "TCP 已连接，正在协商"
             self.probe.didConnectControl()
         }
         receiver.onFailure = { [weak self] in
             guard let self, self.generation == run else { return }
-            self.probe.stop(); self.active = false; self.reset(); self.keepAlive.stop()
+            self.probe.stop(); self.controlBrowser.stop(); self.active = false; self.reset(); self.keepAlive.stop()
             self.status = "CarPlay 接收失败，请停止后重试"
+            self.connectionState = self.status
         }
         // The receiver queue only enqueues compressed data into the locked ingress.
         receiver.onVideo = nil
         receiver.onVideoInput = { [weak converter] data in converter?.append(data) }
-        let audioSlots = self.audioSlots
-        receiver.onPCM = { [weak self] buffer, stream in
-            guard audioSlots.wait(timeout: .now()) == .success else { return }
-            guard let packet = Self.pcmPacket(buffer, stream: stream) else { audioSlots.signal(); return }
-            DispatchQueue.main.async { [weak self] in
-                defer { audioSlots.signal() }
-                guard let self, self.active, self.generation == run else { return }
-                self.receivedAudio += 1
-                guard self.audio.count < 32, self.audioBytes + packet.count <= 512 * 1024 else {
-                    self.dropped += 1; return
-                }
-                self.audio.append(packet); self.audioBytes += packet.count
-            }
+        let relay = H6PCMRelay(consumer: audioConsumer)
+        audioRelay = relay
+        receiver.onPCM = { buffer, stream in
+            relay.append(Self.pcmPacket(buffer, stream: stream))
         }
         probe.onLog = { [weak self] message in
             guard let self, self.active, self.generation == run else { return }; self.log(message)
@@ -259,11 +316,44 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         }
         probe.onFinished = { [weak self] message in
             guard let self, self.generation == run else { return }
-            self.status = message; self.active = false; self.receiver.stop(); self.reset()
-            self.keepAlive.stop()
+            self.failSession(message)
+        }
+        probe.onControlTimeout = { [weak self] in
+            guard let self, self.active, self.generation == run, !self.controlConnected else { return }
+            if self.localDisplay && !self.loopbackAttempted {
+                self.loopbackAttempted = true
+                self.controlBrowser.stop()
+                self.generation = UUID(); let pending = self.generation
+                self.reset()
+                self.connectionState = "正在尝试本地回环连接"
+                self.status = "Wi-Fi 地址未收到回连，清理后尝试本地回环一次"
+                self.log(self.status)
+                self.receiver.stop { [weak self] in
+                    guard let self, self.active, self.generation == pending else { return }
+                    // Allow the accessory service to observe the previous endpoint's closure.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        guard let self, self.active, self.generation == pending else { return }
+                        guard !self.background else {
+                            self.resumeSessionNeeded = true
+                            self.connectionState = "返回前台后尝试本地回环连接"; return
+                        }
+                        self.beginSession()
+                    }
+                }
+            } else {
+                self.failSession(self.localDisplay
+                    ? "Wi-Fi 与本地回环均未收到 CarPlay TCP 回连，请停止并导出诊断"
+                    : "未收到 CarPlay TCP 回连，请核对 Wi-Fi 名称、密码、信道及系统提示后停止重试")
+            }
         }
         status = "启动独立 CarPlay 接收器"
-        receiver.start(configuration: configuration, identity: identity, advertise: false)
+        receiver.start(configuration: configuration, identity: identity, advertise: localDisplay)
+    }
+    private func failSession(_ message: String) {
+        generation = UUID(); active = false
+        connectionState = "连接失败，请停止后重试"; status = message
+        log(message)
+        probe.stop(); controlBrowser.stop(); receiver.stop(); reset(); keepAlive.stop()
     }
     private func recoverVideo() {
         guard !background else {
@@ -278,9 +368,10 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         // Invalidate old callbacks before shutting down their source session.
         generation = UUID(); let pending = generation
         releaseTouch()
-        probe.stop(); receiver.stop(); reset()
+        probe.stop(); controlBrowser.stop(); receiver.stop(); reset()
         status = "正在恢复 CarPlay 视频会话"
-        log("\(status)，第 \(recoveryAttempts)/2 次，USB 通道保留")
+        connectionState = status
+        log("\(status)，第 \(recoveryAttempts)/2 次，\(localDisplay ? "本机输出保留" : "USB 通道保留")")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, self.active, self.generation == pending else { return }
             guard !self.background else { self.resumeSessionNeeded = true; return }
@@ -292,8 +383,8 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         background = true
         guard active else { return }
         transcoder?.setBackground(true)
-        log("应用进入后台，继续纯软件视频转换与 USB 音频转发")
-        if receivedAudio == 0 { log("尚未收到 PCM，后台音频未启动，持续后台运行尚无保证") }
+        log(localDisplay ? "应用进入后台，暂停本机画面，保留音频接收" : "应用进入后台，继续纯软件视频转换与 USB 音频转发")
+        if receivedAudio == 0 { log("尚未收到 PCM；后台持续运行仍取决于系统调度与音频会话") }
     }
     @objc func enterForeground() {
         let returning = background; background = false
@@ -308,22 +399,35 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
         releaseTouch()
         active = false; generation = UUID()
         resumeSessionNeeded = false
-        probe.stop(); receiver.stop(); reset(); status = "CarPlay 输入已停止"
+        probe.stop(); controlBrowser.stop(); receiver.stop(); reset(); status = "CarPlay 输入已停止"
+        connectionState = "已断开"; controlConnected = false
         keepAlive.stop()
     }
+    // Mode changes wait for receiver teardown and the connection-level audio
+    // session queue to drain before a new mode can activate it.
+    @objc(stopWithCompletion:)
+    func stopWithCompletion(_ completion: @escaping () -> Void) {
+        stop()
+        receiver.stop {
+            h6AudioSessionQueue().async { DispatchQueue.main.async(execute: completion) }
+        }
+    }
     func reset() {
+        if let relay = audioRelay {
+            let counts = relay.snapshot(stop: true)
+            receivedAudioBase += counts.received; droppedBase += counts.rejected
+            audioRelay = nil
+        }
         releaseTouch(); previewHasFrame = false
         transcoder?.stop(); transcoder = nil
-        video.removeAll(); audio.removeAll(); videoBytes = 0; audioBytes = 0
+        video.removeAll(); videoBytes = 0
     }
     func nextVideo() -> Data? {
         guard !video.isEmpty else { return nil }
         let data = video.removeFirst(); videoBytes -= data.count; return data
     }
-    func nextAudio() -> Data? {
-        guard !audio.isEmpty else { return nil }
-        let data = audio.removeFirst(); audioBytes -= data.count; return data
-    }
+    func nextAudio() -> Data? { nil }
+    func setAudioConsumer(_ consumer: @escaping (Data) -> Void) { audioConsumer = consumer }
     func hardKey(_ key: UInt32) -> Bool {
         guard active else { return false }
         let report = h6MediaKeyReport(key)
@@ -364,7 +468,7 @@ final class H6CarPlaySource: NSObject, H6ProjectionSource {
     // The car paused or reset its video port: drop the queued media, keep the session.
     func discardMedia() {
         releaseTouch()
-        video.removeAll(); audio.removeAll(); videoBytes = 0; audioBytes = 0
+        video.removeAll(); videoBytes = 0
         // Decoding continues so the next VideoStart shows a picture immediately, but the
         // encoder idles while nothing is being displayed.
         transcoder?.setMediaPaused(true)
